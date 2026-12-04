@@ -72,6 +72,7 @@ async function accessibleChatFile(db, team, id, { metadataOnly = false } = {}) {
     .findOne({ _id: id, workspaceId: team.workspaceId }, metadataOnly ? { projection: { data: 0 } } : {});
   if (!row) throw error("Файл недоступен", 404);
   if (row.actorId === team.actorId) return row;
+  if (row.library && (team.owner || (!row.libraryParty && !require("../team-chat/mcp-access.cjs").ownTasks(team)))) return row;
   const { taskAccess } = require("../team-chat/mcp-access.cjs");
   const ids = (
     await db

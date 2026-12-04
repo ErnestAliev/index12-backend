@@ -195,6 +195,8 @@ async function libraryFiles(db, team, onlyId) {
       projectName: task?.projectName || "",
     });
   }
+  const direct = await db.collection("teamChatFiles").find({ workspaceId, library: true, ...(onlyId ? { _id: onlyId } : {}), ...(!team.owner ? { libraryParty: null } : {}), ...(require('./mcp-access.cjs').ownTasks(team) ? { actorId: team.actorId } : {}) }, { projection: { data: 0 } }).toArray();
+  for (const file of direct) link([{ fileId: file._id }], { kind: 'library', messageId: file._id, text: file.libraryPartyName || 'Файлы', authorId: file.actorId, authorName: file.libraryAuthorName || '', createdAt: file.createdAt, party: file.libraryParty || null });
   if (!refs.size) return [];
   const ids = [...refs.keys()];
   const [files, metadata, views, members, settings] = await Promise.all([
@@ -213,6 +215,8 @@ async function libraryFiles(db, team, onlyId) {
             contentVersion: 1,
             updatedAt: 1,
             updatedByName: 1,
+            libraryHidden: 1,
+            libraryParty: 1,
           },
         },
       )
@@ -246,7 +250,7 @@ async function libraryFiles(db, team, onlyId) {
     if (!viewMap.has(view.fileId)) viewMap.set(view.fileId, []);
     viewMap.get(view.fileId).push(view);
   }
-  return files.map((file) => {
+  return files.filter(file => onlyId || !file.libraryHidden).map((file) => {
     const sources = refs
         .get(file._id)
         .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)),
@@ -267,6 +271,7 @@ async function libraryFiles(db, team, onlyId) {
       uploadedBy: { actorId: file.actorId, name: uploader },
       createdAt: file.createdAt || sources[0].createdAt,
       sources,
+      libraryParty: file.libraryParty || null,
       projects: [
         ...new Map(
           sources
@@ -376,12 +381,48 @@ function registerFileLibrary(router, { db, wrap, notify }) {
     if (!file) fail("Файл недоступен", 404);
     return file;
   }
+  const partyFrom = value => value?.partyId ? { kind: value.partyKind || 'contractors', id: String(value.partyId) } : value?.partyKey ? { kind: String(value.partyKey).split(':')[0], id: String(value.partyKey).split(':')[1] } : null;
+  router.get('/files/library/related', wrap(async (req, res) => {
+    const context = await require('./party-media.cjs').partyContext(db(), req.team, partyFrom(req.query));
+    const offset = Number(req.query.offset || 0);
+    if (!Number.isSafeInteger(offset) || offset < 0) fail('Некорректная страница');
+    res.json({ tasks: context.tasks.map(({ attachments, partyReferences, ...row }) => row), messages: context.messages.slice(offset, offset + 50), nextOffset: offset + 50 < context.messages.length ? offset + 50 : null });
+  }));
+  router.post('/files/library', wrap(async (req, res) => {
+    const ids = req.body.fileIds;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 5 || ids.some(id => !validFileId(id))) fail('Выберите до пяти файлов');
+    const party = partyFrom(req.body);
+    let entity;
+    if (party) {
+      if (!req.team.owner) fail('Карточки контрагентов доступны владельцу', 403);
+      if (!['contractors', 'companies', 'individuals'].includes(party.kind)) fail('Выберите контрагента');
+      entity = await require('./task-references.cjs').reference(db(), req.team.scope, req.team.workspaceId, party.kind, party.id);
+    }
+    const collection = db().collection('teamChatFiles');
+    const rows = await collection.find({ workspaceId: req.team.workspaceId, actorId: req.team.actorId, _id: { $in: ids } }, { projection: { _id: 1 } }).toArray();
+    if (rows.length !== new Set(ids).size) fail('Файл недоступен', 404);
+    await collection.updateMany({ workspaceId: req.team.workspaceId, actorId: req.team.actorId, _id: { $in: ids } }, { $set: { library: true, linked: true, libraryParty: party, libraryPartyName: entity?.name || '', libraryAuthorName: req.team.name }, $unset: { expiresAt: '', libraryHidden: '' } });
+    notify(req);
+    res.status(201).json({ fileIds: ids });
+  }));
+  router.delete('/files/library/:id', wrap(async (req, res) => {
+    const file = await fileFor(req);
+    if (!file.canEdit) fail('Убирать файл может загрузивший его, руководитель или владелец', 403);
+    await db().collection('teamChatFiles').updateOne({ workspaceId: req.team.workspaceId, _id: file.fileId }, { $set: { libraryHidden: true, libraryRemovedAt: new Date(), libraryRemovedBy: req.team.actorId } });
+    notify(req);
+    res.json({ removedFileId: file.fileId });
+  }));
   router.get(
     "/files/library",
     wrap(async (req, res) => {
-      const query = libraryQuery(req.query),
-        files = await libraryFiles(db(), req.team),
-        filtered = filterFiles(files, query);
+      const query = libraryQuery(req.query);
+      let files = await libraryFiles(db(), req.team);
+      const party = partyFrom(req.query);
+      if (party) {
+        const context = await require('./party-media.cjs').partyContext(db(), req.team, party);
+        files = files.filter(file => context.fileIds.has(file.fileId) || (file.libraryParty?.id === party.id && file.libraryParty?.kind === party.kind));
+      }
+      const filtered = filterFiles(files, query);
       res.json({
         files: filtered.slice(query.offset, query.offset + query.limit),
         total: filtered.length,
@@ -390,7 +431,7 @@ function registerFileLibrary(router, { db, wrap, notify }) {
           query.offset + query.limit < filtered.length
             ? query.offset + query.limit
             : null,
-        facets: facets(files),
+        facets: { ...facets(files), parties: req.team.owner ? await require('./party-media.cjs').directory(db(), req.team) : [] },
       });
     }),
   );

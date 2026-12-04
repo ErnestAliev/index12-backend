@@ -47,6 +47,7 @@ function taskInput(body) {
     fail("Проверьте файлы");
   return {
     description,
+    ...(Object.hasOwn(body, 'partyReferences') ? { partyReferences: body.partyReferences } : {}),
     assigneeIds,
     timing: body.timing,
     dueDate,
@@ -313,6 +314,7 @@ function registerTaskRoutes(router, { coll, wrap, notify, User, db, onTasksChang
       if (!row) {
         const { fileIds, ...data } = input;
         await validateReferences(db(), req.team.scope, req.team.workspaceId, data);
+        data.partyReferences = await require('./party-media.cjs').saveTextReferences(db(), req.team, data.description, [], data.partyReferences);
         row = {
           _id: id,
           ...filter(req),
@@ -407,6 +409,7 @@ function registerTaskRoutes(router, { coll, wrap, notify, User, db, onTasksChang
       const refs = Object.fromEntries(['projectId', 'party'].filter(key => Object.hasOwn(req.body, key) && JSON.stringify(data[key] ?? null) !== JSON.stringify(old[key] ?? null)).map(key => [key, data[key]]));
       await validateReferences(db(), req.team.scope, req.team.workspaceId, refs);
       Object.assign(data, refs);
+      data.partyReferences = Object.hasOwn(req.body, 'description') || !Array.isArray(old.partyReferences) ? await require('./party-media.cjs').saveTextReferences(db(), req.team, data.description, old.partyReferences, req.body.partyReferences) : old.partyReferences;
       Object.assign(data, deadlineFields(input, old, req.team.actorId));
       data.assignees = await people(req, input.assigneeIds);
       data.attachments = await attachments(req, fileIds, old);

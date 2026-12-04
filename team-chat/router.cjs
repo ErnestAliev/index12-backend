@@ -871,11 +871,7 @@ function createTeamChatRouter({
   router.get(
     "/files/:id",
     wrap(async (req, res) => {
-      const row = await coll("Files").findOne({
-        _id: req.params.id,
-        workspaceId: req.team.workspaceId,
-        $or: [{ linked: true }, { actorId: req.team.actorId }],
-      });
+      const row = await accessibleChatFile(db(), req.team, req.params.id);
       if (!row) fail("Файл недоступен", 404);
       if (req.query.contentVersion !== undefined && (!/^\d+$/.test(req.query.contentVersion) || Number(req.query.contentVersion) !== (row.contentVersion || 0))) fail('PDF был изменён. Откройте файл заново', 409);
       res.set({
@@ -1001,13 +997,21 @@ function createTeamChatRouter({
       }
       if (attachments.reduce((sum, f) => sum + f.size, 0) > TOTAL_LIMIT)
         fail("Общий размер файлов — до 25 МБ");
+      let contextParty;
+      if (req.body.contextParty) {
+        if (!req.team.owner || !['contractors', 'companies', 'individuals'].includes(req.body.contextParty.kind)) fail('Контрагент недоступен', 403);
+        await require('./task-references.cjs').reference(db(), req.team.scope, req.team.workspaceId, req.body.contextParty.kind, req.body.contextParty.id);
+        contextParty = { kind: req.body.contextParty.kind, id: req.body.contextParty.id };
+      }
       const row = {
         _id: id,
+        ...(contextParty ? { contextParty } : {}),
         ...(taskId ? { taskId } : {}),
         workspaceId: req.team.workspaceId,
         authorId: req.team.actorId,
         authorName: req.team.name,
         text: content,
+        partyReferences: await require('./party-media.cjs').saveTextReferences(db(), req.team, content, [], req.body.partyReferences),
         attachments,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -1029,6 +1033,7 @@ function createTeamChatRouter({
           old.workspaceId !== row.workspaceId ||
           old.authorId !== row.authorId ||
           old.text !== row.text ||
+          JSON.stringify(old.contextParty || null) !== JSON.stringify(row.contextParty || null) ||
           (old.taskId || null) !== taskId ||
           old.kind === "task" ||
           (approvalIds&&old.deletedAt) ||

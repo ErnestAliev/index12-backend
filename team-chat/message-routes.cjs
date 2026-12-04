@@ -95,6 +95,7 @@ function registerMessageRoutes(router, { coll, wrap, notify, Workspace, decorate
       const updated = await update(req, row, {
         $set: {
           text: content,
+          partyReferences: await require('./party-media.cjs').saveTextReferences(db(), req.team, content, row.partyReferences),
           attachments,
           contentVersion: Number(row.contentVersion || 0) + 1,
           editedAt: new Date(),
