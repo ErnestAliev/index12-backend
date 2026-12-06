@@ -192,6 +192,18 @@ function registerOperationShareRoutes(
     if (team.access?.chat === false)
       fail("Владелец не предоставил доступ к чату", 403);
   }
+  async function linkedTask(team, operationId, message) {
+    const source = message?.kind === 'finance_operation' ? message : await coll('Messages').findOne({
+      workspaceId:team.workspaceId, kind:'finance_operation',
+      'financeOperation.operationId':operationId, deletedAt:{ $exists:false },
+    }, { projection:{ taskId:1 } });
+    const taskId = source?.taskId || message?.taskId;
+    if (!taskId) return null;
+    return coll('Tasks').findOne({
+      _id:taskId, workspaceId:team.workspaceId,
+      deletedAt:{ $exists:false }, ...taskAccess(team),
+    }, { projection:{ _id:1, description:1 } });
+  }
   router.post(
     "/finance/shares",
     wrap(async (req, res) => {
@@ -283,7 +295,7 @@ function registerOperationShareRoutes(
       if (operationCreator(req.team, result.operation, creationMessage) !== req.team.actorId) fail('Операция недоступна', 403);
       if (creationMessage?.taskId) await task(req.team, creationMessage.taskId);
     }
-    res.json({ ...result, snapshot:snapshot(result.operation, result.options), canEdit:req.team.owner === true });
+    res.json({ ...result, task:await linkedTask(req.team, sid(result.operation)), snapshot:snapshot(result.operation, result.options), canEdit:req.team.owner === true });
   }));
   router.get(
     "/finance/messages/:id/operation",
@@ -304,6 +316,7 @@ function registerOperationShareRoutes(
       if (message.kind === "finance_operation") await require("./finance-messages.cjs").decorateFinanceMessages({ db, Event, team: req.team, messages: [message] });
       res.json({
         ...result,
+        task:await linkedTask(req.team, sid(result.operation), message),
         audit: message.financeOperation?.audit || null,
         snapshot: snapshot(result.operation, result.options),
         canEdit: req.team.owner === true,
