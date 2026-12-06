@@ -271,6 +271,12 @@ function registerOperationShareRoutes(
       res.json(await require('./operation-history.cjs').operationHistory({ db, team: req.team, operationId, operation, message, cursor: req.query.cursor }));
     }),
   );
+  router.get('/finance/operations/:id/operation', wrap(async (req, res) => {
+    chat(req.team);
+    if (!req.team.owner) fail('Операции вне чата доступны только владельцу', 403);
+    const result = await loadOperation(req.team, req.params.id);
+    res.json({ ...result, snapshot:snapshot(result.operation, result.options), canEdit:true });
+  }));
   router.get(
     "/finance/messages/:id/operation",
     wrap(async (req, res) => {
@@ -281,8 +287,7 @@ function registerOperationShareRoutes(
         kind: { $in: ["operation_share", "finance_operation"] },
         deletedAt: { $exists: false },
       });
-      if (!message || (message.kind === "operation_share" && message.operationShare?.mode !== "button"))
-        fail("Кнопка операции недоступна", 404);
+      if (!message) fail("Операция недоступна", 404);
       if (message.taskId) await task(req.team, message.taskId);
       const result = await loadOperation(
         req.team,
