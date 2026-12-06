@@ -85,6 +85,7 @@ function registerMessageRoutes(router, { db, attention, coll, wrap, notify, Work
         for (const id of ids) {
           const file = await coll('Files').findOne({ _id: id, workspaceId: row.workspaceId });
           if (!file || (file.actorId !== req.team.actorId && !row.attachments?.some(f => f.fileId === id))) fail('Файл недоступен', 404);
+          if (require('./project-access.cjs').restrictedProjects(req.team)) await require('../utils/fileImport.cjs').accessibleChatFile(db(), req.team, id, { metadataOnly:true });
           attachments.push(fileMeta(file));
         }
         if (attachments.reduce((size, file) => size + file.size, 0) > TOTAL_LIMIT) fail('Общий размер файлов — до 25 МБ');
@@ -283,6 +284,7 @@ function registerMessageRoutes(router, { db, attention, coll, wrap, notify, Work
         key: `approval:${updated._id}:${updated.version}`,
         title: "Chat · Согласование",
         body: row.text || "Решение по сообщению",
+        taskId: row.taskId,
       });
       res.json({ messageId: updated._id });
     }),
@@ -527,6 +529,7 @@ function registerMessageRoutes(router, { db, attention, coll, wrap, notify, Work
         };
       });
     }
+    await require('./project-access.cjs').redactMessages(coll, req.team, messages);
   }
   return { decorate };
 }

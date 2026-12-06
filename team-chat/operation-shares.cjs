@@ -123,6 +123,7 @@ function registerOperationShareRoutes(
       .select(fields.join(" "))
       .lean();
     if (!operation) fail("Операция удалена или недоступна", 404);
+    if ((await require('./project-access.cjs').deniedOperationIds(coll, team, [id])).has(id)) fail('Задача недоступна', 404);
     if (operation.isSplitParent && Array.isArray(operation.splitMeta))
       operation.projectIds = operation.splitMeta
         .map((row) => sid(row.projectId))
@@ -280,6 +281,7 @@ function registerOperationShareRoutes(
       if (message.taskId) await task(req.team, message.taskId);
       const operationId = message.financeOperation?.operationId || message.operationShare?.operationId;
       if (!valid(operationId)) fail('Операция недоступна', 404);
+      if ((await require('./project-access.cjs').deniedOperationIds(coll, req.team, [operationId])).has(operationId)) fail('Задача недоступна', 404);
       const operation = await Event.findOne({ ...scopeQuery(req.team.scope, req.team.workspaceId), _id: operationId }).select('createdAt createdBy').lean();
       res.json(await require('./operation-history.cjs').operationHistory({ db, team: req.team, operationId, operation, message, cursor: req.query.cursor }));
     }),

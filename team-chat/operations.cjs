@@ -41,7 +41,8 @@ function registerOperations(router, { db, coll, wrap, finance, User }) {
       ...scope, type:{ $in:['income','expense','transfer'] }, isSplitChild:{ $ne:true },
       ...(!readAll ? { $and:[{ $or:[{ createdBy:req.team.actorId }, { _id:{ $in:legacyOwnIds } }] }] } : {}),
     }).select(fields.join(' ')).lean();
-    const operations = readAll ? candidates : candidates.filter(operation => operationCreator(req.team, operation, sources.get(sid(operation))?.find(message => message.kind === 'finance_operation')) === req.team.actorId);
+    const denied = await require('./project-access.cjs').deniedOperationIds(coll, req.team, candidates.map(sid));
+    const operations = candidates.filter(operation => !denied.has(sid(operation)) && (readAll || operationCreator(req.team, operation, sources.get(sid(operation))?.find(message => message.kind === 'finance_operation')) === req.team.actorId));
     const options = {};
     await Promise.all(Object.entries(referenceFields).map(async ([collection, keys]) => {
       const ids = operations.flatMap(operation => keys.flatMap(key => Array.isArray(operation[key]) ? operation[key] : [operation[key]]));

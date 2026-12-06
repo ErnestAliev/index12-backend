@@ -78,6 +78,7 @@ function createAccess({ db, coll, invites, sessions, Workspace, frontendUrl, not
       const member = { _id: id, workspaceId: req.team.workspaceId, name, position, loginKey: loginKey(name), password, role, status: 'invited', requireInstalledApp: true, version: 0, authEpoch: 0, createdAt: new Date(), createdBy: req.team.actorId };
       if (req.body.access != null) member.access = validateOverrides(req.body.access);
       if (Object.hasOwn(req.body, 'accountIds')) member.accountIds = await validateAccountIds(req.team, req.body.accountIds);
+      if (Object.hasOwn(req.body, 'projectIds')) member.projectIds = await require('./project-access.cjs').validateProjectIds(db(), req.team, req.body.projectIds);
       member.passwordBox = invites.seal(req.body.password, passwordContext(member));
       const entry = await invites.create(req.team, role);
       await coll('Invites').updateOne({ _id: entry._id }, { $set: { namedLogin: true, entryForMemberId: id } });
@@ -143,6 +144,7 @@ function createAccess({ db, coll, invites, sessions, Workspace, frontendUrl, not
         const row = await coll('Members').findOne({ _id: req.params.id, workspaceId: req.team.workspaceId, version: req.body.expectedVersion }, options);
         if (!row) fail('Сотрудник изменился. Обновите список', 409);
         if (Object.hasOwn(req.body, 'accountIds')) details.accountIds = await validateAccountIds(req.team, req.body.accountIds, options.session);
+        if (Object.hasOwn(req.body, 'projectIds')) details.projectIds = await require('./project-access.cjs').validateProjectIds(db(), req.team, req.body.projectIds, options.session);
         let status = row.status;
         if (req.body.blocked === true) status = 'revoked';
         if (req.body.blocked === false && ['revoked', 'rejected'].includes(status)) status = row.activatedAt || row.phone ? 'active' : 'invited';

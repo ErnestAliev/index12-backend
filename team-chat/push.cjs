@@ -107,7 +107,7 @@ function createChatPush({
               }
             }
             const deadlineTask = job.deadline ? await coll('Tasks').findOne({ _id: job.deadline.taskId, workspaceId: job.workspaceId, status: { $ne: 'done' }, deletedAt: { $exists: false }, deadlineAt: { $lte: new Date() }, deadlineActorId: job.actorId, deadlineRevision: job.deadline.revision }) : null;
-            if (relevant && (!job.deadline || deadlineTask) && (!job.payload.releaseVersion || target.clientVersion !== job.payload.releaseVersion) && await permitted(target, job.allowPending)) {
+            if (relevant && (!job.deadline || deadlineTask) && (!job.payload.releaseVersion || target.clientVersion !== job.payload.releaseVersion) && await permitted(target, job.allowPending) && await require('./project-access.cjs').actorCanReadTask(coll, job.workspaceId, job.actorId, reminderPayload?.taskId || job.payload.taskId, reminderPayload?.messageId || job.payload.messageId)) {
               if (job.attentionIds?.length) {
                 const claimed = await coll('PushSubscriptions').findOneAndUpdate({ _id: target._id, actorId: job.actorId, workspaceId: job.workspaceId, $or: [{ attentionLeaseUntil: { $exists: false } }, { attentionLeaseUntil: { $lte: new Date() } }] }, { $set: { attentionLease: lease, attentionLeaseUntil: new Date(Date.now() + 60000) } }, { returnDocument: 'after' });
                 if (!claimed) {
@@ -303,6 +303,7 @@ function createChatPush({
       .find({ workspaceId, actorId: onlyActor || (Array.isArray(onlyActors)?{$in:[...new Set(onlyActors)].filter(id=>id!==actorId)}:{ $ne: actorId }),...(releaseVersion?{clientVersion:{$ne:releaseVersion}}:{}) })
       .toArray();
     for (const target of targets) {
+      if (!await require('./project-access.cjs').actorCanReadTask(coll, workspaceId, target.actorId, taskId, messageId)) continue;
       const id = hash(target._id + ":" + key);
       const related = attentionIds || (tracked.has(target.actorId) ? [tracked.get(target.actorId)] : []);
       await coll("PushJobs").updateOne(

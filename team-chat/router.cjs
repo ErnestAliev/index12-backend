@@ -63,6 +63,7 @@ function createTeamChatRouter({
     status: p.status === "active" && p.requireInstalledApp && !p.installationConfirmed ? "installation_required" : p.status,
     owner: p.owner,
     accountIds: p.owner ? [] : (p.accountIds || []),
+    projectIds: p.owner ? null : (p.projectIds ?? null),
     permissions: { manageMembers: p.owner === true, access: p.access || permissions.effectiveAccess(p) },
     ...(p.owner ? { roleAccess: p.roleAccess || permissions.roleAccess() } : {}),
     roles,
@@ -994,6 +995,7 @@ function createTeamChatRouter({
           actorId: req.team.actorId,
         });
         if (!file) fail("Файл недоступен", 404);
+        if (require('./project-access.cjs').restrictedProjects(req.team)) await accessibleChatFile(db(), req.team, fileId, { metadataOnly:true });
         attachments.push(fileMeta(file));
       }
       if (attachments.reduce((sum, f) => sum + f.size, 0) > TOTAL_LIMIT)

@@ -29,6 +29,7 @@ function createAttention({ coll, Workspace, User }) {
     const result = new Map(), now = new Date();
     const actors = [...new Set(event.attention.actorIds || [])].filter(actor => actor !== event.actorId);
     for (const actorId of actors) {
+      if (!await require('./project-access.cjs').actorCanReadTask(coll, event.workspaceId, actorId, event.taskId || (event.attention.type === 'task' ? event.attention.id : null), event.messageId)) continue;
       const currentRole = await role(event.workspaceId, actorId);
       if (!currentRole || currentRole === 'director') continue;
       const source = event.attention;
@@ -56,6 +57,7 @@ function createAttention({ coll, Workspace, User }) {
     if (!currentRole || currentRole === 'director') return false;
     const row = await coll(item.sourceType === 'task' ? 'Tasks' : 'Messages').findOne({ _id: item.sourceId, workspaceId: item.workspaceId, deletedAt: { $exists: false } });
     if (!row) return false;
+    if (!await require('./project-access.cjs').actorCanReadTask(coll, item.workspaceId, item.actorId, item.sourceType === 'task' ? row._id : row.taskId)) return false;
     if (item.sourceType === 'task') {
       if (row.status === 'done' || (item.kind === 'assignment' ? !row.assigneeIds.includes(item.actorId) : !row.mentionActorIds?.includes(item.actorId))) return false;
       return !await coll('TaskReads').findOne({ workspaceId: item.workspaceId, taskId: row._id, actorId: item.actorId, version: { $gte: item.revision } });

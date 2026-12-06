@@ -263,6 +263,7 @@ function registerTaskRoutes(router, { attention, coll, wrap, notify, User, db, o
           !old?.attachments?.some((f) => f.fileId === id))
       )
         fail("Файл недоступен", 404);
+      if (require('./project-access.cjs').restrictedProjects(req.team)) await require('../utils/fileImport.cjs').accessibleChatFile(db(), req.team, id, { metadataOnly:true });
       rows.push(fileMeta(file));
     }
     if (rows.reduce((n, f) => n + f.size, 0) > TOTAL_LIMIT)
@@ -300,6 +301,7 @@ function registerTaskRoutes(router, { attention, coll, wrap, notify, User, db, o
         id = req.body.id;
       if (input.parentTaskId === id) fail("Задача не может быть своей подзадачей");
       if (input.parentTaskId) await load(req, input.parentTaskId);
+      if (!require('./project-access.cjs').canReadProject(req.team, input.projectId)) fail('Нет доступа к проекту задачи', 403);
       const canonical = { ...input }; if (!canonical.projectId) delete canonical.projectId; if (!canonical.party) delete canonical.party;
       const fingerprint = createHash("sha256")
         .update(JSON.stringify(canonical))
@@ -409,6 +411,7 @@ function registerTaskRoutes(router, { attention, coll, wrap, notify, User, db, o
         ...req.body,
       });
       const { fileIds, ...data } = input;
+      if (!require('./project-access.cjs').canReadProject(req.team, data.projectId)) fail('Нет доступа к проекту задачи', 403);
       // Preserve existing links on unrelated edits, even if an old catalogue entry was removed.
       const refs = Object.fromEntries(['projectId', 'party'].filter(key => Object.hasOwn(req.body, key) && JSON.stringify(data[key] ?? null) !== JSON.stringify(old[key] ?? null)).map(key => [key, data[key]]));
       await validateReferences(db(), req.team.scope, req.team.workspaceId, refs);

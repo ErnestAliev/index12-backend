@@ -27,6 +27,6 @@ async function taskOptions(db, scope, workspaceId, team) {
     const seen = new Set();
     for (const row of rows) if (row.party && !seen.has(row.party.kind + ':' + row.party.id)) { seen.add(row.party.kind + ':' + row.party.id); parties.push({ ...row.party, name: row.partyName || '' }); }
   }
-  return { projects: projects.map(row => ({ _id: String(row._id), name: row.name || '' })), parties };
+  return { projects: projects.filter(row => require('./project-access.cjs').canReadProject(team, row._id)).map(row => ({ _id: String(row._id), name: row.name || '' })), parties };
 }
 module.exports = { validateReferences, taskOptions, reference, valid };
