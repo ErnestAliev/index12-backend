@@ -50,8 +50,9 @@ function createTeamChatRouter({
     } });
   };
   const sessions = require("./session.cjs").createChatSessions({ coll });
-  const push = require("./push.cjs").createChatPush({ coll, Workspace, frontendUrl });
+  const push = require("./push.cjs").createChatPush({ coll, Workspace, User, frontendUrl });
   router.startPush = () => push.start();
+  const attention = push.attention;
   const identity = (p) => ({
     workspaceId: p.workspaceId,
     name: p.workspace.name,
@@ -486,7 +487,7 @@ function createTeamChatRouter({
     res.json({ identity: identity(req.team), people, timezone: 'Asia/Almaty', taskAccess: ownTasks(req.team) ? 'own' : 'all', financialAccess: req.team.access.system ? 'read' : 'none', onecAccess: req.team.access.onec ? 'read' : 'none', questionHistoryStored: false });
   }));
   router.use((req, res, next) => {
-    if (!req.team.owner && req.team.access.chat === false && /^\/(?:messages|tasks|files|search|task-options)(?:\/|$)/.test(req.path)) return res.status(403).json({ message: 'Доступ к рабочему чату отключён владельцем' });
+    if (!req.team.owner && req.team.access.chat === false && /^\/(?:messages|tasks|files|search|task-options|attention)(?:\/|$)/.test(req.path)) return res.status(403).json({ message: 'Доступ к рабочему чату отключён владельцем' });
     next();
   });
   router.get(
@@ -508,7 +509,7 @@ function createTeamChatRouter({
       });
     }),
   );
-  const tasks = require("./tasks.cjs").registerTaskRoutes(router, {
+  const tasks = require("./tasks.cjs").registerTaskRoutes(router, { attention,
     coll,
     wrap,
     notify,
@@ -1081,6 +1082,7 @@ function createTeamChatRouter({
         title: req.team.workspace.name + " · " + req.team.name,
         body: row.text || "Файл в чате",
         mentionActorIds: row.mentions?.map(person=>person.actorId),
+        attention: { type: 'message', id: row._id, revision: row.contentVersion || 0, kind: 'mention', actorIds: row.mentions?.map(person => person.actorId) || [] },
         mentionTitle: req.team.name+" · Вас упомянули",
         taskId: row.taskId,
         messageId: row._id,
@@ -1115,9 +1117,10 @@ function createTeamChatRouter({
       res.json({ deletedMessageId: row._id });
     }),
   );
+  attention.register(router, { wrap, notify });
   const messageActions = require("./message-routes.cjs").registerMessageRoutes(
     router,
-    { coll, wrap, notify, Workspace, decorateFinance: (req, messages) => require("./finance-messages.cjs").decorateFinanceMessages({ db, Event: finance?.Event, team: req.team, messages }) },
+    { coll, wrap, notify, Workspace, db, attention, decorateFinance: (req, messages) => require("./finance-messages.cjs").decorateFinanceMessages({ db, Event: finance?.Event, team: req.team, messages }) },
   );
   require("./operation-shares.cjs").registerOperationShareRoutes(router, { db, coll, wrap, finance, notify });
   require("./finance.cjs").registerFinanceRoutes(router, { db, coll, wrap, history, User, finance, notify });

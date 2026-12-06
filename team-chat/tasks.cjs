@@ -59,7 +59,7 @@ function taskInput(body) {
     ...(body.parentTaskId ? { parentTaskId: body.parentTaskId } : {}),
   };
 }
-function registerTaskRoutes(router, { coll, wrap, notify, User, db, onTasksChanged = () => {}, currentSession = () => null }) {
+function registerTaskRoutes(router, { attention, coll, wrap, notify, User, db, onTasksChanged = () => {}, currentSession = () => null }) {
   const filter = (req) => ({ workspaceId: req.team.workspaceId });
   async function load(
     req,
@@ -213,8 +213,8 @@ function registerTaskRoutes(router, { coll, wrap, notify, User, db, onTasksChang
         },
       ])
       .toArray()
-      .then((rows) =>
-        rows.map((row) => {
+      .then(async (rows) => {
+        const result = rows.map((row) => {
           const { summary, createHash: _hash, ...task } = row,
             data = summary[0] || {};
           return {
@@ -224,8 +224,10 @@ function registerTaskRoutes(router, { coll, wrap, notify, User, db, onTasksChang
             mentioned: !!data.mention?.length,
             mentionMessageId: data.mention?.[0]?._id || null,
           };
-        }),
-      );
+        });
+        await attention.decorate(req, 'task', result);
+        return result;
+      });
   }
   async function people(req, ids) {
     const staff = await coll("Members")
@@ -314,6 +316,7 @@ function registerTaskRoutes(router, { coll, wrap, notify, User, db, onTasksChang
       if (!row) {
         const { fileIds, ...data } = input;
         await validateReferences(db(), req.team.scope, req.team.workspaceId, data);
+        data.mentionActorIds = await attention.mentions(req.team, data.description);
         data.partyReferences = await require('./party-media.cjs').saveTextReferences(db(), req.team, data.description, [], data.partyReferences);
         row = {
           _id: id,
@@ -371,8 +374,9 @@ function registerTaskRoutes(router, { coll, wrap, notify, User, db, onTasksChang
       );
       await notify(req, {
         key: "task:" + id,
-        mentionActorIds: row.assigneeIds,
-        mentionTitle: req.team.name+" · Вам назначена задача",
+        mentionActorIds: [...row.assigneeIds, ...(row.mentionActorIds || [])],
+        attention: { type: 'task', id, revision: row.version || 0, kind: 'assignment', actorIds: [...row.assigneeIds, ...(row.mentionActorIds || [])], assignmentActorIds: row.assigneeIds },
+        mentionTitle: req.team.name+" · Вам адресована задача",
         title: req.team.name+" · Новая задача",
         body: row.description,
         taskId: id,
@@ -409,6 +413,7 @@ function registerTaskRoutes(router, { coll, wrap, notify, User, db, onTasksChang
       const refs = Object.fromEntries(['projectId', 'party'].filter(key => Object.hasOwn(req.body, key) && JSON.stringify(data[key] ?? null) !== JSON.stringify(old[key] ?? null)).map(key => [key, data[key]]));
       await validateReferences(db(), req.team.scope, req.team.workspaceId, refs);
       Object.assign(data, refs);
+      data.mentionActorIds = Object.hasOwn(req.body, 'description') ? await attention.mentions(req.team, data.description) : old.mentionActorIds || [];
       data.partyReferences = Object.hasOwn(req.body, 'description') || !Array.isArray(old.partyReferences) ? await require('./party-media.cjs').saveTextReferences(db(), req.team, data.description, old.partyReferences, req.body.partyReferences) : old.partyReferences;
       Object.assign(data, deadlineFields(input, old, req.team.actorId));
       data.assignees = await people(req, input.assigneeIds);
@@ -428,10 +433,11 @@ function registerTaskRoutes(router, { coll, wrap, notify, User, db, onTasksChang
       );
       if (!result.modifiedCount)
         fail("Задача изменилась. Откройте её заново", 409);
-      const added=input.assigneeIds.filter(id=>!old.assigneeIds.includes(id));
+      const added = [...new Set([...input.assigneeIds.filter(id => !old.assigneeIds.includes(id)), ...(Object.hasOwn(req.body, 'description') && input.description !== old.description ? data.mentionActorIds : data.mentionActorIds.filter(id => !(old.mentionActorIds || []).includes(id)))])];
       if(added.length)await notify(req,{
         key:`task-assigned:${old._id}:${old.version+1}`,
         onlyActors:added,
+        attention: { type: 'task', id: old._id, revision: old.version + 1, kind: 'assignment', actorIds: added, assignmentActorIds: input.assigneeIds },
         title:req.team.name+' · Вам назначена задача',
         body:input.description,
         taskId:old._id,

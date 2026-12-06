@@ -491,6 +491,7 @@ function registerFinanceRoutes(
       title: team.name + " · " + (body.type==='expense'?'Расход на согласование':title),
       body: message.text,
       messageId: message._id,
+      ...(body.type === 'expense' ? { attention: { type: 'message', id: message._id, revision: 0, kind: 'approval', actorIds: ['owner:' + team.workspace.userId] } } : {}),
       ...(task ? { taskId: task._id } : {}),
       ...(body.type === "expense"
         ? { onlyActor: "owner:" + team.workspace.userId }

@@ -20,22 +20,28 @@ function pushKeys(env) {
 function createChatPush({
   coll,
   Workspace,
+  User,
   env = process.env,
   frontendUrl,
   send = webpush.sendNotification,
 }) {
   const keys = pushKeys(env),
     configured = !!(keys.publicKey && keys.privateKey);
+  const { INTERVAL, key: attentionKey } = require('./attention.cjs');
+  const attention = require('./attention.cjs').createAttention({ coll, Workspace, User });
   const releases=require('./releases.cjs').createReleaseNotifier({coll,enqueue,frontendUrl});
   let indexes,
     running = false,
     scanning = false,
+    scanningAttention = false,
+    scanningSources = false,
     timer;
   const ready = () =>
     (indexes ||= Promise.all([
       coll("PushJobs").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
       coll("PushJobs").createIndex({ done: 1, nextAt: 1 }),
       coll("PushSubscriptions").createIndex({ workspaceId: 1, actorId: 1 }),
+      attention.ready(),
       coll('Tasks').createIndex({ deadlineAt: 1, status: 1 }),
     ]).catch((e) => {
       indexes = null;
@@ -74,9 +80,10 @@ function createChatPush({
           { returnDocument: "after", sort: { nextAt: 1 } },
         );
         if (!job) break;
-        const target = await coll("PushSubscriptions").findOne({
+        let target = await coll("PushSubscriptions").findOne({
           _id: job.subscriptionId,
         });
+        let deviceLease = false;
         try {
           let outcome = 'skipped', skipReason = 'subscription_missing', acceptedStatus;
           if (
@@ -84,18 +91,48 @@ function createChatPush({
             target.actorId === job.actorId &&
             target.workspaceId === job.workspaceId
           ) {
+            let relevant = true, reminderPayload;
+            if (job.attentionIds?.length) {
+              relevant = false;
+              const unread = [], currentRole = await attention.role(job.workspaceId, job.actorId);
+              for (const item of await coll('PushAttention').find({ _id: { $in: job.attentionIds }, workspaceId: job.workspaceId, actorId: job.actorId }).toArray()) if (await attention.pending(item, currentRole)) unread.push(item);
+              relevant = unread.length > 0;
+              if (relevant && job.reminderAt) {
+                const distinct = [...new Map(unread.map(item => [item.sourceType + ':' + item.sourceId, item])).values()];
+                reminderPayload = { taskId: distinct[0].taskId, messageId: distinct[0].messageId, title: distinct.length === 1 ? 'INDEX12 · Не прочитано' : 'INDEX12 · Не прочитано: ' + distinct.length, body: String(distinct.length === 1 ? distinct[0].body : distinct.length + ' записей требуют внимания. ' + distinct[0].body).slice(0, 180) };
+              }
+              if (relevant && job.reminderAt) {
+                const state = await coll('PushReminderState').findOne({ _id: attentionKey(job.workspaceId, job.actorId) });
+                if (state?.lastInitialAt > job.reminderAt) relevant = false;
+              }
+            }
             const deadlineTask = job.deadline ? await coll('Tasks').findOne({ _id: job.deadline.taskId, workspaceId: job.workspaceId, status: { $ne: 'done' }, deletedAt: { $exists: false }, deadlineAt: { $lte: new Date() }, deadlineActorId: job.actorId, deadlineRevision: job.deadline.revision }) : null;
-            if ((!job.deadline || deadlineTask) && (!job.payload.releaseVersion || target.clientVersion !== job.payload.releaseVersion) && await permitted(target, job.allowPending)) {
+            if (relevant && (!job.deadline || deadlineTask) && (!job.payload.releaseVersion || target.clientVersion !== job.payload.releaseVersion) && await permitted(target, job.allowPending)) {
+              if (job.attentionIds?.length) {
+                const claimed = await coll('PushSubscriptions').findOneAndUpdate({ _id: target._id, actorId: job.actorId, workspaceId: job.workspaceId, $or: [{ attentionLeaseUntil: { $exists: false } }, { attentionLeaseUntil: { $lte: new Date() } }] }, { $set: { attentionLease: lease, attentionLeaseUntil: new Date(Date.now() + 60000) } }, { returnDocument: 'after' });
+                if (!claimed) {
+                  await coll('PushJobs').updateOne({ _id: job._id, lease }, { $set: { nextAt: new Date(Date.now() + 5000) }, $unset: { leaseUntil: '' } });
+                  continue;
+                }
+                target = claimed; deviceLease = true;
+                const earliest = target.lastAttentionAcceptedAt ? new Date(target.lastAttentionAcceptedAt.getTime() + INTERVAL) : null;
+                if (job.reminderAt && earliest && earliest > new Date()) {
+                  await coll('PushJobs').updateOne({ _id: job._id, lease }, { $set: { nextAt: earliest }, $unset: { leaseUntil: '' } });
+                  continue;
+                }
+              }
               const response = await send(
                 target.subscription,
                 JSON.stringify({
                   ...job.payload,
+                  ...reminderPayload,
                   url: target.url,
                   workspaceId: target.workspaceId,
                 }),
                 {
                   vapidDetails: { subject: "https://index12.com", ...keys },
-                  TTL: 3600,
+                  TTL: job.attentionIds?.length ? INTERVAL / 1000 : 3600,
+                  ...(job.attentionIds?.length ? { headers: { Topic: attentionKey(job.workspaceId, job.actorId).slice(0, 32) } } : {}),
                   timeout: 10000,
                 },
               );
@@ -104,7 +141,7 @@ function createChatPush({
               acceptedStatus = response?.statusCode || null;
               await coll('PushSubscriptions').updateOne(
                 { _id: target._id, actorId: target.actorId, workspaceId: target.workspaceId },
-                { $set: { lastAcceptedAt: new Date() }, $unset: { lastErrorCode: '', lastErrorAt: '' } },
+                { $set: { lastAcceptedAt: new Date(), ...(job.attentionIds?.length ? { lastAttentionAcceptedAt: new Date() } : {}) }, $unset: { lastErrorCode: '', lastErrorAt: '' } },
               );
             } else {
               skipReason = 'event_obsolete_or_access_closed';
@@ -148,6 +185,8 @@ function createChatPush({
                 $unset: { leaseUntil: "" },
               },
             );
+        } finally {
+          if (deviceLease) await coll('PushSubscriptions').updateOne({ _id: job.subscriptionId, actorId: job.actorId, workspaceId: job.workspaceId, attentionLease: lease }, { $unset: { attentionLease: '', attentionLeaseUntil: '' } });
         }
       }
     } finally {
@@ -172,6 +211,59 @@ function createChatPush({
       }
     } finally { scanning = false; }
   }
+  // Recover unread mentions/approvals written before this release or a queue outage.
+  async function scanAttentionSources() {
+    if (!configured || scanningSources) return;
+    scanningSources = true;
+    try {
+      await ready();
+      for await (const row of coll('Messages').find({ deletedAt: { $exists: false }, $or: [{ 'mentions.0': { $exists: true } }, { 'approvalRequest.recipients.state': 'pending' }], $expr: { $ne: [{ $ifNull: ['$attentionIndexedVersion', -1] }, { $ifNull: ['$contentVersion', 0] }] } }).limit(100)) {
+        const recipients = row.approvalRequest?.recipients.filter(person => person.state === 'pending').map(person => person.actorId) || [];
+        for (const actorId of new Set([...recipients, ...(row.mentions || []).map(person => person.actorId)])) await attention.track({
+          workspaceId: row.workspaceId, actorId: row.authorId, title: row.authorName + ' · Требует внимания', body: row.text || 'Запись в рабочем чате', taskId: row.taskId, messageId: row._id,
+          attention: { type: 'message', id: row._id, revision: row.contentVersion || 0, kind: recipients.includes(actorId) ? 'approval' : 'mention', actorIds: [actorId] },
+        });
+        await coll('Messages').updateOne({ _id: row._id, workspaceId: row.workspaceId, ...(row.contentVersion ? { contentVersion: row.contentVersion } : { $or: [{ contentVersion: 0 }, { contentVersion: { $exists: false } }] }) }, { $set: { attentionIndexedVersion: row.contentVersion || 0 } });
+      }
+    } finally { scanningSources = false; }
+  }
+  async function scanAttention(now = new Date()) {
+    if (!configured || scanningAttention) return;
+    scanningAttention = true;
+    try {
+      await ready();
+      for (let i = 0; i < 100; i++) {
+        const lease = randomUUID();
+        const state = await coll('PushReminderState').findOneAndUpdate({ active: true, nextAt: { $lte: now }, $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $lte: now } }] }, { $set: { lease, leaseUntil: new Date(Date.now() + 60000) } }, { returnDocument: 'after', sort: { nextAt: 1 } });
+        if (!state) break;
+        try {
+          const pending = [], currentRole = await attention.role(state.workspaceId, state.actorId);
+          for (const item of await coll('PushAttention').find({ workspaceId: state.workspaceId, actorId: state.actorId, open: true }).toArray()) {
+            if (await attention.pending(item, currentRole)) pending.push(item);
+            else await coll('PushAttention').updateOne({ _id: item._id, open: true }, { $set: { open: false, closedAt: now, expiresAt: new Date(now.getTime() + 30 * 86400000) } });
+          }
+          if (!pending.length) {
+            await coll('PushReminderState').updateOne({ _id: state._id, lease, nextAt: state.nextAt }, { $set: { active: false } });
+          } else {
+            const distinct = [...new Map(pending.map(item => [item.sourceType + ':' + item.sourceId, item])).values()];
+            const item = distinct[0];
+            await enqueue({ workspaceId: state.workspaceId, actorId: 'attention-reminder', onlyActor: state.actorId,
+              key: 'attention-reminder:' + state._id + ':' + state.sequence,
+              title: distinct.length === 1 ? 'INDEX12 · Не прочитано' : 'INDEX12 · Не прочитано: ' + distinct.length,
+              body: distinct.length === 1 ? item.body : distinct.length + ' записей требуют внимания. ' + item.body,
+              taskId: item.taskId, messageId: item.messageId,
+              attentionIds: pending.map(item => item._id), reminderAt: now,
+            });
+            await coll('PushReminderState').updateOne({ _id: state._id, lease }, { $inc: { sequence: 1 } });
+          }
+          await coll('PushReminderState').updateOne({ _id: state._id, lease }, { $max: { nextAt: new Date(now.getTime() + INTERVAL) }, $unset: { lease: '', leaseUntil: '' } });
+        } catch (error) {
+          await coll('PushReminderState').updateOne({ _id: state._id, lease }, { $unset: { lease: '', leaseUntil: '' } });
+          throw error;
+        }
+      }
+    } finally { scanningAttention = false; }
+  }
   const kick = () => {
     void drain().catch(() =>
       console.error("[Team chat] Push queue unavailable"),
@@ -179,7 +271,7 @@ function createChatPush({
   };
   function start() {
     if (!configured || timer) return;
-    const tick = () => { kick(); void scanDeadlines().catch(() => console.error('[Team chat] Deadline scan unavailable')); void releases.scan().catch(()=>console.error('[Team chat] Release scan unavailable')); };
+    const tick = () => { kick(); void scanAttentionSources().catch(() => console.error('[Team chat] Attention recovery unavailable')); void scanAttention().catch(() => console.error('[Team chat] Attention scan unavailable')); void scanDeadlines().catch(() => console.error('[Team chat] Deadline scan unavailable')); void releases.scan().catch(()=>console.error('[Team chat] Release scan unavailable')); };
     timer = setInterval(tick, 15000);
     timer.unref();
     tick();
@@ -200,14 +292,19 @@ function createChatPush({
     messageId,
     releaseVersion,
     deadline,
+    attention: attentionEvent,
+    attentionIds,
+    reminderAt,
   }) {
     if (!configured) return 0;
     await ready();
+    const tracked = await attention.track({ workspaceId, actorId, title, body, taskId, messageId, mentionActorIds, mentionTitle, attention: attentionEvent });
     const targets = await coll("PushSubscriptions")
       .find({ workspaceId, actorId: onlyActor || (Array.isArray(onlyActors)?{$in:[...new Set(onlyActors)].filter(id=>id!==actorId)}:{ $ne: actorId }),...(releaseVersion?{clientVersion:{$ne:releaseVersion}}:{}) })
       .toArray();
     for (const target of targets) {
       const id = hash(target._id + ":" + key);
+      const related = attentionIds || (tracked.has(target.actorId) ? [tracked.get(target.actorId)] : []);
       await coll("PushJobs").updateOne(
         { _id: id },
         {
@@ -218,18 +315,20 @@ function createChatPush({
             payload: {
               title: String(mentionActorIds?.includes(target.actorId)?mentionTitle||"Вас упомянули":title || "Chat").slice(0, 100),
               body: String(body || "Новое событие в чате").slice(0, 180),
-              tag: "team-" + hash(key).slice(0, 24),
+              tag: "team-" + hash(related.length ? workspaceId + ":" + target.actorId + ":attention" : key).slice(0, 24),
+              ...(related.length ? { attention: true } : {}),
               testId,
               taskId,
               messageId,
               ...(releaseVersion?{releaseVersion}:{}),
             },
+            ...(related.length ? { attentionIds: related, ...(reminderAt ? { reminderAt } : {}) } : {}),
             allowPending,
             ...(deadline ? { deadline } : {}),
             done: false,
             attempts: 0,
             nextAt: new Date(),
-            expiresAt: new Date(Date.now() + 86400000),
+            expiresAt: new Date(Date.now() + (related.length ? INTERVAL : 86400000)),
           },
         },
         { upsert: true },
@@ -372,6 +471,6 @@ function createChatPush({
       }),
     );
   }
-  return { start, enqueue, register, drain, scanDeadlines, stop: () => clearInterval(timer) };
+  return { attention, start, enqueue, register, drain, scanDeadlines, scanAttention, scanAttentionSources, stop: () => clearInterval(timer) };
 }
 module.exports = { createChatPush, pushKeys };

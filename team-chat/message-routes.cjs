@@ -10,7 +10,7 @@ const revisionFilter = (v) =>
   v === 0
     ? { $or: [{ version: 0 }, { version: { $exists: false } }] }
     : { version: v };
-function registerMessageRoutes(router, { coll, wrap, notify, Workspace, decorateFinance }) {
+function registerMessageRoutes(router, { db, attention, coll, wrap, notify, Workspace, decorateFinance }) {
   async function load(req) {
     const row = await coll("Messages").findOne({
       _id: req.params.id,
@@ -92,9 +92,11 @@ function registerMessageRoutes(router, { coll, wrap, notify, Workspace, decorate
       if (!content && !attachments.length) fail("Введите текст сообщения или прикрепите файл");
       if (content === row.text && JSON.stringify(attachments) === JSON.stringify(row.attachments || []))
         return res.json({ messageId: row._id, replayed: true });
+      const mentions = await attention.mentionPeople(req.team, content, row.mentions);
       const updated = await update(req, row, {
         $set: {
           text: content,
+          mentions,
           partyReferences: await require('./party-media.cjs').saveTextReferences(db(), req.team, content, row.partyReferences),
           attachments,
           contentVersion: Number(row.contentVersion || 0) + 1,
@@ -113,6 +115,7 @@ function registerMessageRoutes(router, { coll, wrap, notify, Workspace, decorate
         },
       });
       if (attachments.length) await coll('Files').updateMany({ workspaceId: row.workspaceId, _id: { $in: attachments.map(f => f.fileId) } }, { $set: { linked: true }, $unset: { expiresAt: '' } });
+      if (mentions.length) await notify(req, { key: 'mention-edit:' + row._id + ':' + updated.contentVersion, onlyActors: mentions.map(person => person.actorId), title: req.team.name + ' · Вас упомянули', body: content, taskId: row.taskId, messageId: row._id, attention: { type: 'message', id: row._id, revision: updated.contentVersion, kind: 'mention', actorIds: mentions.map(person => person.actorId) } });
       res.json({ messageId: updated._id });
     }),
   );
@@ -148,9 +151,13 @@ function registerMessageRoutes(router, { coll, wrap, notify, Workspace, decorate
         })
         .toArray();
       if (!rows.length) return res.json({ read: 0 });
+      const versions = req.body.versions;
+      if (versions !== undefined && (!versions || Array.isArray(versions) || typeof versions !== 'object' || Object.keys(versions).length > 100 || Object.values(versions).some(value => !Number.isSafeInteger(value) || value < 0))) fail('Проверьте версии сообщений');
+      const visibleRows = versions ? rows.filter(row => Object.hasOwn(versions, row._id) && versions[row._id] === Number(row.contentVersion || 0)) : rows;
+      if (!visibleRows.length) return res.json({ read: 0 });
       const at = new Date();
       const result = await coll("MessageReads").bulkWrite(
-        rows.map((row) => ({
+        visibleRows.map((row) => ({
           updateOne: {
             filter: {
               _id: createHash("sha256")
@@ -159,18 +166,16 @@ function registerMessageRoutes(router, { coll, wrap, notify, Workspace, decorate
                 )
                 .digest("hex"),
             },
-            update: {
-              $setOnInsert: {
-                workspaceId: row.workspaceId,
-                messageId: row._id,
-                actorId: req.team.actorId,
-                name: req.team.name,
-                readAt: at,
-              },
-              $set: { visibilityConfirmed: true },
-              $min: { visibleReadAt: at },
-              $max: { contentVersion: Number(row.contentVersion || 0) },
-            },
+            update: [{ $set: {
+              workspaceId: row.workspaceId, messageId: row._id, actorId: req.team.actorId,
+              name: { $literal: req.team.name }, readAt: { $ifNull: ['$readAt', at] },
+              lastVisibleReadAt: { $cond: [
+                { $or: [{ $ne: ['$visibilityConfirmed', true] }, { $lt: [{ $ifNull: ['$contentVersion', -1] }, Number(row.contentVersion || 0)] }] },
+                at, { $ifNull: ['$lastVisibleReadAt', '$visibleReadAt'] },
+              ] },
+              visibilityConfirmed: true, visibleReadAt: { $ifNull: ['$visibleReadAt', at] },
+              contentVersion: { $max: [{ $ifNull: ['$contentVersion', 0] }, Number(row.contentVersion || 0)] },
+            } }],
             upsert: true,
           },
         })),
@@ -180,14 +185,14 @@ function registerMessageRoutes(router, { coll, wrap, notify, Workspace, decorate
       if (firstReads) {
         await coll("Messages").updateMany(
           {
-            _id: { $in: rows.map((r) => r._id) },
+            _id: { $in: visibleRows.map((r) => r._id) },
             workspaceId: req.team.workspaceId,
           },
           { $set: { updatedAt: at } },
         );
         notify(req);
       }
-      res.json({ read: rows.length });
+      res.json({ read: visibleRows.length });
     }),
   );
   router.post(
@@ -422,6 +427,7 @@ function registerMessageRoutes(router, { coll, wrap, notify, Workspace, decorate
   );
   async function decorate(req, messages) {
     await decorateFinance?.(req, messages);
+    await attention.decorate(req, 'message', messages);
     const ids = [
       ...new Set(messages.filter((m) => !m.deletedAt).map((m) => m._id)),
     ];
