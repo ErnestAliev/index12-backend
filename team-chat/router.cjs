@@ -487,7 +487,7 @@ function createTeamChatRouter({
     res.json({ identity: identity(req.team), people, timezone: 'Asia/Almaty', taskAccess: ownTasks(req.team) ? 'own' : 'all', financialAccess: req.team.access.system ? 'read' : 'none', onecAccess: req.team.access.onec ? 'read' : 'none', questionHistoryStored: false });
   }));
   router.use((req, res, next) => {
-    if (!req.team.owner && req.team.access.chat === false && /^\/(?:messages|tasks|files|search|task-options|attention)(?:\/|$)/.test(req.path)) return res.status(403).json({ message: 'Доступ к рабочему чату отключён владельцем' });
+    if (!req.team.owner && req.team.access.chat === false && /^\/(?:messages|tasks|files|search|task-options|attention|operations)(?:\/|$)/.test(req.path)) return res.status(403).json({ message: 'Доступ к рабочему чату отключён владельцем' });
     next();
   });
   router.get(
@@ -1122,6 +1122,7 @@ function createTeamChatRouter({
     router,
     { coll, wrap, notify, Workspace, db, attention, decorateFinance: (req, messages) => require("./finance-messages.cjs").decorateFinanceMessages({ db, Event: finance?.Event, team: req.team, messages }) },
   );
+  require('./operations.cjs').registerOperations(router, { db, coll, wrap, finance, User });
   require("./operation-shares.cjs").registerOperationShareRoutes(router, { db, coll, wrap, finance, notify });
   require("./finance.cjs").registerFinanceRoutes(router, { db, coll, wrap, history, User, finance, notify });
   require("./search.cjs").registerSearchRoutes(router, { coll, wrap, tasks, decorate: messageActions.decorate });
