@@ -3,6 +3,7 @@ const { ObjectId } = require("mongoose").mongo;
 const { scopeQuery, eventDay } = require("../mcp/finance.cjs");
 const { fail } = require("./domain.cjs");
 const { taskAccess } = require("./mcp-access.cjs");
+const { canReadAllOperations, operationCreator } = require('./operation-access.cjs');
 const sid = (value) => (value ? String(value._id || value) : null);
 const valid = (value) =>
   typeof value === "string" && /^[a-f\d]{24}$/i.test(value);
@@ -273,9 +274,16 @@ function registerOperationShareRoutes(
   );
   router.get('/finance/operations/:id/operation', wrap(async (req, res) => {
     chat(req.team);
-    if (!req.team.owner) fail('Операции вне чата доступны только владельцу', 403);
     const result = await loadOperation(req.team, req.params.id);
-    res.json({ ...result, snapshot:snapshot(result.operation, result.options), canEdit:true });
+    if (!canReadAllOperations(req.team)) {
+      const creationMessage = result.operation.createdBy ? null : await coll('Messages').findOne({
+        workspaceId:req.team.workspaceId, kind:'finance_operation', authorId:req.team.actorId,
+        'financeOperation.operationId':sid(result.operation), deletedAt:{ $exists:false },
+      });
+      if (operationCreator(req.team, result.operation, creationMessage) !== req.team.actorId) fail('Операция недоступна', 403);
+      if (creationMessage?.taskId) await task(req.team, creationMessage.taskId);
+    }
+    res.json({ ...result, snapshot:snapshot(result.operation, result.options), canEdit:req.team.owner === true });
   }));
   router.get(
     "/finance/messages/:id/operation",

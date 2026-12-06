@@ -5,6 +5,7 @@ const { taskAccess } = require('./mcp-access.cjs');
 const { scopeQuery, eventDay } = require('../mcp/finance.cjs');
 const { fields, referenceFields, snapshot } = require('./operation-shares.cjs');
 const { isSystemWithdrawal } = require('../utils/transferSemantics');
+const { canReadAllOperations, operationCreator } = require('./operation-access.cjs');
 const sid = value => value ? String(value._id || value) : '';
 const valid = value => /^[a-f\d]{24}$/i.test(value || '');
 function registerOperations(router, { db, coll, wrap, finance, User }) {
@@ -34,7 +35,13 @@ function registerOperations(router, { db, coll, wrap, finance, User }) {
       if (!sources.has(id)) sources.set(id, []);
       sources.get(id).push(message);
     }
-    const operations = req.team.owner || sources.size ? await finance.Event.find({ ...scope, ...(req.team.owner ? { type:{ $in:['income','expense','transfer'] }, isSplitChild:{ $ne:true } } : { _id:{ $in:[...sources.keys()] } }) }).select(fields.join(' ')).lean() : [];
+    const readAll = canReadAllOperations(req.team);
+    const legacyOwnIds = [...sources].filter(([, linked]) => linked.some(message => message.kind === 'finance_operation' && message.authorId === req.team.actorId)).map(([id]) => id);
+    const candidates = await finance.Event.find({
+      ...scope, type:{ $in:['income','expense','transfer'] }, isSplitChild:{ $ne:true },
+      ...(!readAll ? { $and:[{ $or:[{ createdBy:req.team.actorId }, { _id:{ $in:legacyOwnIds } }] }] } : {}),
+    }).select(fields.join(' ')).lean();
+    const operations = readAll ? candidates : candidates.filter(operation => operationCreator(req.team, operation, sources.get(sid(operation))?.find(message => message.kind === 'finance_operation')) === req.team.actorId);
     const options = {};
     await Promise.all(Object.entries(referenceFields).map(async ([collection, keys]) => {
       const ids = operations.flatMap(operation => keys.flatMap(key => Array.isArray(operation[key]) ? operation[key] : [operation[key]]));
@@ -58,8 +65,7 @@ function registerOperations(router, { db, coll, wrap, finance, User }) {
     const today = new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Almaty', year:'numeric', month:'2-digit', day:'2-digit' }).format(new Date());
     const records = operations.map(operation => {
       const linked = sources.get(sid(operation)) || [], primary = linked.find(message => message.kind === 'finance_operation') || linked[0] || {};
-      const created = sid(operation.createdBy) || linked.find(message => message.kind === 'finance_operation')?.authorId || '';
-      const creatorId = created === String(req.team.workspace.userId) ? ownerId : created;
+      const creatorId = operationCreator(req.team, operation, linked.find(message => message.kind === 'finance_operation'));
       const date = eventDay(operation), view = snapshot(operation, options);
       const projectIds = [...new Set([sid(operation.projectId), ...(operation.splitMeta || []).map(row => sid(row.projectId))].filter(Boolean))];
       const accountIds = [...new Set([operation.accountId,operation.fromAccountId,operation.toAccountId].map(sid).filter(Boolean))];
