@@ -10,13 +10,13 @@ const revisionFilter = (v) =>
   v === 0
     ? { $or: [{ version: 0 }, { version: { $exists: false } }] }
     : { version: v };
-function registerMessageRoutes(router, { db, attention, coll, wrap, notify, Workspace, decorateFinance }) {
-  async function load(req) {
+function registerMessageRoutes(router, { db, attention, coll, wrap, notify, Workspace, decorateFinance, currentSession }) {
+  async function load(req, options = {}) {
     const row = await coll("Messages").findOne({
       _id: req.params.id,
       workspaceId: req.team.workspaceId,
       deletedAt: { $exists: false },
-    });
+    }, options);
     if (!row) fail("Сообщение недоступно", 404);
     if (
       row.taskId &&
@@ -27,7 +27,7 @@ function registerMessageRoutes(router, { db, attention, coll, wrap, notify, Work
           deletedAt: { $exists: false },
           ...taskAccess(req.team),
         },
-        { projection: { _id: 1 } },
+        { ...options, projection: { _id: 1 } },
       ))
     )
       fail("Задача недоступна", 404);
@@ -479,6 +479,8 @@ function registerMessageRoutes(router, { db, attention, coll, wrap, notify, Work
       delete message.editHistory;
       delete message.approvalArchive;
       delete message.forwardKey;
+      delete message.moveHistory;
+      delete message.lastMove;
       message.version = version(message);
       if (message.replyTo) {
         const source = sources.find((s) => s._id === message.replyTo.messageId);
@@ -531,6 +533,7 @@ function registerMessageRoutes(router, { db, attention, coll, wrap, notify, Work
     }
     await require('./project-access.cjs').redactMessages(coll, req.team, messages);
   }
+  require('./message-move.cjs').registerMessageMove(router, { db, coll, wrap, notify, load, decorate, currentSession });
   return { decorate };
 }
 module.exports = { registerMessageRoutes, emojis };

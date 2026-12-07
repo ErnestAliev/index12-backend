@@ -587,7 +587,7 @@ function createTeamChatRouter({
               .find(
                 {
                   workspaceId: req.team.workspaceId,
-                  taskId: req.query.taskId,
+                  $or:[{ taskId:req.query.taskId },{ 'moveHistory.fromTaskId':req.query.taskId }],
                   kind: { $ne: "task" },
                   _id: { $in: watched },
                 },
@@ -595,7 +595,8 @@ function createTeamChatRouter({
               )
               .toArray()
           : [];
-      const messageUpdates = updates.filter((m) => !m.deletedAt),
+      const movedMessageIds = updates.filter(m => (m.taskId || null) !== req.query.taskId).map(m => m._id);
+      const messageUpdates = updates.filter((m) => !m.deletedAt && !movedMessageIds.includes(m._id)),
         deletedMessageIds = updates
           .filter((m) => m.deletedAt)
           .map((m) => m._id);
@@ -605,6 +606,7 @@ function createTeamChatRouter({
         hasMore: rows.length > 50,
         messageUpdates,
         deletedMessageIds,
+        movedMessageIds,
       });
     }),
   );
@@ -690,10 +692,12 @@ function createTeamChatRouter({
             .limit(1000)
             .toArray()
         : [];
+      const movedMessageIds = messageUpdates.filter(m => m.taskId && m.kind !== 'task').map(m => m._id);
       await messageActions.decorate(req, [...rows, ...messageUpdates]);
       res.json({
         identity: identity(p),
         checkedAt,
+        movedMessageIds,
         messageUpdates,
         messages: rows
           .slice(0, 50)
@@ -1122,7 +1126,7 @@ function createTeamChatRouter({
   attention.register(router, { wrap, notify });
   const messageActions = require("./message-routes.cjs").registerMessageRoutes(
     router,
-    { coll, wrap, notify, Workspace, db, attention, decorateFinance: (req, messages) => require("./finance-messages.cjs").decorateFinanceMessages({ db, Event: finance?.Event, team: req.team, messages }) },
+    { coll, wrap, notify, Workspace, db, attention, currentSession: () => history?.current()?.session, decorateFinance: (req, messages) => require("./finance-messages.cjs").decorateFinanceMessages({ db, Event: finance?.Event, team: req.team, messages }) },
   );
   require('./operations.cjs').registerOperations(router, { db, coll, wrap, finance, User });
   require("./operation-shares.cjs").registerOperationShareRoutes(router, { db, coll, wrap, finance, notify });

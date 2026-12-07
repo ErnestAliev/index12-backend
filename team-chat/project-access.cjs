@@ -15,7 +15,7 @@ async function validateProjectIds(db, team, ids, session) {
 }
 async function actorCanReadTask(coll, workspaceId, actorId, taskId, messageId) {
   if (actorId?.startsWith('owner:')) return true;
-  if (!taskId && messageId) {
+  if (messageId) {
     const message = await coll('Messages').findOne({ _id:messageId, workspaceId, deletedAt:{ $exists:false } }, { projection:{ taskId:1 } });
     if (!message) return false;
     taskId = message.taskId;
