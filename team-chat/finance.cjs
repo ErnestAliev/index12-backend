@@ -287,6 +287,7 @@ function registerFinanceRoutes(
       fail("Проверьте проекты");
     let task = null;
     if (body.taskId) {
+      if (typeof body.taskId !== 'string' || !/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(body.taskId)) fail('Выберите задачу из списка');
       task = await coll("Tasks").findOne({
         _id: body.taskId,
         workspaceId: team.workspaceId,
@@ -297,6 +298,7 @@ function registerFinanceRoutes(
     }
     let operation = {
       type: body.type,
+      taskId: task?._id || null,
       amount: ((body.type === "expense" ? -1 : 1) * amount) / 100,
       description: text(body.description || "", 10000, false),
       comment: text(body.comment || "", 10000, false),

@@ -268,6 +268,7 @@ function createPurchaseService({
           : [];
       const data = {
         ...shared,
+        ...(side === type && Object.hasOwn(input, 'taskId') ? { taskId:input.taskId } : {}),
         projectId: projectIds.length === 1 ? projectIds[0] : null,
         type: side,
         amount: side === "expense" ? -amount : amount,

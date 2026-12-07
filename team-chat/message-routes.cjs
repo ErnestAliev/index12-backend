@@ -10,7 +10,7 @@ const revisionFilter = (v) =>
   v === 0
     ? { $or: [{ version: 0 }, { version: { $exists: false } }] }
     : { version: v };
-function registerMessageRoutes(router, { db, attention, coll, wrap, notify, Workspace, decorateFinance, currentSession }) {
+function registerMessageRoutes(router, { db, attention, coll, wrap, notify, Workspace, decorateFinance, currentSession, Event, onOperationUpdated }) {
   async function load(req, options = {}) {
     const row = await coll("Messages").findOne({
       _id: req.params.id,
@@ -533,7 +533,7 @@ function registerMessageRoutes(router, { db, attention, coll, wrap, notify, Work
     }
     await require('./project-access.cjs').redactMessages(coll, req.team, messages);
   }
-  require('./message-move.cjs').registerMessageMove(router, { db, coll, wrap, notify, load, decorate, currentSession });
+  require('./message-move.cjs').registerMessageMove(router, { db, coll, wrap, notify, load, decorate, currentSession, Event, onOperationUpdated });
   return { decorate };
 }
 module.exports = { registerMessageRoutes, emojis };

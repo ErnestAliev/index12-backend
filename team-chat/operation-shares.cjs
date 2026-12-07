@@ -11,7 +11,7 @@ const uuid = (value) =>
   typeof value === "string" &&
   /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(value);
 const fields =
-  "_id type amount date dateKey dayOfYear cellIndex syncVersion accountId companyId individualId contractorId counterpartyCompanyId counterpartyIndividualId projectId projectScope categoryId categoryIds subcategoryId description comment createdBy createdAt isClosed isWriteOff isWorkAct isRetailWriteOff isCreditIncome isPrepayment isRefund isTransfer isWithdrawal fromAccountId toAccountId fromCompanyId fromIndividualId toCompanyId toIndividualId transferPurpose transferReason withdrawalRecipient destination transferGroupId isSplitParent isSplitChild splitMeta parentOpId excludeFromTotals offsetIncomeId purchaseGroupId purchasePeerId".split(
+  "_id type amount date dateKey dayOfYear cellIndex syncVersion accountId companyId individualId contractorId counterpartyCompanyId counterpartyIndividualId projectId projectScope categoryId categoryIds subcategoryId description comment taskId createdBy createdAt isClosed isWriteOff isWorkAct isRetailWriteOff isCreditIncome isPrepayment isRefund isTransfer isWithdrawal fromAccountId toAccountId fromCompanyId fromIndividualId toCompanyId toIndividualId transferPurpose transferReason withdrawalRecipient destination transferGroupId isSplitParent isSplitChild splitMeta parentOpId excludeFromTotals offsetIncomeId purchaseGroupId purchasePeerId".split(
     " ",
   );
 const title = (op) =>
@@ -193,12 +193,12 @@ function registerOperationShareRoutes(
     if (team.access?.chat === false)
       fail("Владелец не предоставил доступ к чату", 403);
   }
-  async function linkedTask(team, operationId, message) {
-    const source = message?.kind === 'finance_operation' ? message : await coll('Messages').findOne({
+  async function linkedTask(team, operationId, message, operation) {
+    const source = Object.hasOwn(operation || {}, 'taskId') ? { taskId:operation.taskId } : message?.kind === 'finance_operation' ? message : await coll('Messages').findOne({
       workspaceId:team.workspaceId, kind:'finance_operation',
       'financeOperation.operationId':operationId, deletedAt:{ $exists:false },
     }, { projection:{ taskId:1 } });
-    const taskId = source?.taskId || message?.taskId;
+    const taskId = Object.hasOwn(operation || {}, 'taskId') ? source.taskId : source?.taskId || message?.taskId;
     if (!taskId) return null;
     return coll('Tasks').findOne({
       _id:taskId, workspaceId:team.workspaceId,
@@ -297,7 +297,7 @@ function registerOperationShareRoutes(
       if (operationCreator(req.team, result.operation, creationMessage) !== req.team.actorId) fail('Операция недоступна', 403);
       if (creationMessage?.taskId) await task(req.team, creationMessage.taskId);
     }
-    res.json({ ...result, task:await linkedTask(req.team, sid(result.operation)), snapshot:snapshot(result.operation, result.options), canEdit:req.team.owner === true });
+    res.json({ ...result, task:await linkedTask(req.team, sid(result.operation), null, result.operation), snapshot:snapshot(result.operation, result.options), canEdit:req.team.owner === true });
   }));
   router.get(
     "/finance/messages/:id/operation",
@@ -318,7 +318,7 @@ function registerOperationShareRoutes(
       if (message.kind === "finance_operation") await require("./finance-messages.cjs").decorateFinanceMessages({ db, Event, team: req.team, messages: [message] });
       res.json({
         ...result,
-        task:await linkedTask(req.team, sid(result.operation), message),
+        task:await linkedTask(req.team, sid(result.operation), message, result.operation),
         audit: message.financeOperation?.audit || null,
         snapshot: snapshot(result.operation, result.options),
         canEdit: req.team.owner === true,

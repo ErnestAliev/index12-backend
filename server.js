@@ -374,6 +374,7 @@ const eventSchema = new mongoose.Schema({
     amount: Number,
     description: String,
     comment: {type:String,default:'',maxlength:10000},
+    taskId: { type:String },
 
     categoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'Category' },
     subcategoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subcategory', default: null },
@@ -424,6 +425,10 @@ eventSchema.index({ userId: 1, subcategoryId: 1, date: 1 });
 
 eventSchema.plugin(changeHistory.plugin);
 const Event = mongoose.model('Event', eventSchema);
+const operationTaskLinks = require('./team-chat/operation-task-link.cjs').createOperationTaskLinks({
+    db:() => mongoose.connection.db, Workspace, history:changeHistory,
+    publish:(team,event) => teamChatRouter.operationTaskLinked(team,event),
+});
 
 
 
@@ -2604,6 +2609,7 @@ app.post('/api/events', isAuthenticated, checkWorkspacePermission(['admin', 'man
         if (data.purchaseGroupId || data.purchasePeerId) return res.status(400).json({ message: 'Связь расхода и дохода создаётся только системой.' });
         await validateEventSubcategory(data, null, { Subcategory, userId: req.mcpContext?.scope?.userId || userId });
         await ensureManagerCanAccessOperationAccounts(req, data);
+        const taskBindingChanged = await operationTaskLinks.prepare(req, data);
         let date, dateKey, dayOfYear;
 
         // 🟢 FIX: TRUST CLIENT DATEKEY IF PROVIDED!
@@ -2640,6 +2646,7 @@ app.post('/api/events', isAuthenticated, checkWorkspacePermission(['admin', 'man
 
         if (data.purchaseAccountId) {
             const result = await withDaySlotLock(userId, dateKey, () => purchaseService.save(req, userId, {...data, date}));
+            if (taskBindingChanged) await operationTaskLinks.sync(req, result.primary);
             return res.status(201).json(publishPurchase(req, result));
         }
         const newEvent = await withRelatedOperationGuard(Event, userId, data, () => withDaySlotLock(userId, dateKey, async () => {
@@ -2679,6 +2686,7 @@ app.post('/api/events', isAuthenticated, checkWorkspacePermission(['admin', 'man
         }));
 
         await newEvent.populate(['accountId', 'companyId', 'contractorId', 'counterpartyCompanyId', 'counterpartyIndividualId', 'projectId', 'categoryId', 'categoryIds', 'subcategoryId', 'individualId', 'fromAccountId', 'toAccountId', 'fromCompanyId', 'toCompanyId', 'fromIndividualId', 'toIndividualId']);
+        if (taskBindingChanged) await operationTaskLinks.sync(req, newEvent);
 
         triggerContextPacketRebuildByDates({
             userId,
@@ -2750,6 +2758,7 @@ app.put('/api/events/:id', checkWorkspacePermission(['admin', 'manager']), canEd
 
         await validateEventSubcategory(updatedData, existingEvent, { Subcategory, userId: userIdQuery });
         await ensureManagerCanAccessOperationAccounts(req, updatedData, existingEvent);
+        const taskBindingChanged = await operationTaskLinks.prepare(req, updatedData, existingEvent);
 
 
         if (updatedData.date) {
@@ -2772,6 +2781,7 @@ app.put('/api/events/:id', checkWorkspacePermission(['admin', 'manager']), canEd
         if (existingEvent.purchaseGroupId || updatedData.purchaseAccountId) {
             const result = await withDaySlotLock(userId, updatedData.dateKey || existingEvent.dateKey,
                 () => purchaseService.save(req, userId, updatedData, existingEvent));
+            if (taskBindingChanged) await operationTaskLinks.sync(req, result.primary);
             return res.status(200).json(publishPurchase(req, result));
         }
         // Editing a shared payment can restore explicit project allocations.
@@ -2875,8 +2885,10 @@ app.put('/api/events/:id', checkWorkspacePermission(['admin', 'manager']), canEd
             if (removed.length) await Event.deleteMany({ userId: userIdQuery, _id: { $in: allocationChanges.deletedIds } });
             for (const child of removed) emitToWorkspace(req, req.user.currentWorkspaceId, 'operation_deleted', String(child._id), { affectedDateKeys: [child.dateKey] });
         }
-        if (existingEvent.isSplitParent && !rebuildProjectShares && updatedData.projectScope !== 'all' && Object.prototype.hasOwnProperty.call(updatedData, 'subcategoryId')) {
-            const classification = { subcategoryId: updatedData.subcategoryId };
+        if (existingEvent.isSplitParent && !rebuildProjectShares && updatedData.projectScope !== 'all' && (Object.hasOwn(updatedData, 'subcategoryId') || Object.hasOwn(updatedData, 'taskId'))) {
+            const classification = {};
+            if (Object.hasOwn(updatedData, 'subcategoryId')) classification.subcategoryId = updatedData.subcategoryId;
+            if (Object.hasOwn(updatedData, 'taskId')) classification.taskId = updatedData.taskId;
             if (Object.prototype.hasOwnProperty.call(updatedData, 'categoryId')) classification.categoryId = updatedData.categoryId;
             if (Object.prototype.hasOwnProperty.call(updatedData, 'categoryIds')) classification.categoryIds = updatedData.categoryIds;
             await Event.updateMany({ userId: userIdQuery, parentOpId: existingEvent._id, isSplitChild: true }, { $set: classification, $inc: { syncVersion: 1 } });
@@ -2884,6 +2896,7 @@ app.put('/api/events/:id', checkWorkspacePermission(['admin', 'manager']), canEd
             for (const child of children) emitToWorkspace(req, req.user.currentWorkspaceId, 'operation_updated', child);
         }
         await updatedEvent.populate(['accountId', 'companyId', 'contractorId', 'counterpartyCompanyId', 'counterpartyIndividualId', 'projectId', 'categoryId', 'categoryIds', 'subcategoryId', 'individualId', 'fromAccountId', 'toAccountId', 'fromCompanyId', 'toCompanyId', 'fromIndividualId', 'toIndividualId']);
+        if (taskBindingChanged) await operationTaskLinks.sync(req, updatedEvent);
 
         triggerContextPacketRebuildByDates({
             userId,
@@ -3018,6 +3031,7 @@ app.post('/api/transfers', isAuthenticated, checkWorkspacePermission(['admin', '
 
     try {
         const classification = normalizeEventCategoryFields({ categoryId, subcategoryId });
+        const taskBindingChanged = await operationTaskLinks.prepare(req, req.body);
         const projectData = normalizeProjectScope({ projectScope: req.body.projectScope || 'selected', projectId: req.body.projectId || null });
         await validateEventSubcategory(classification, null, { Subcategory, userId });
         let finalDate, finalDateKey, finalDayOfYear;
@@ -3041,6 +3055,7 @@ app.post('/api/transfers', isAuthenticated, checkWorkspacePermission(['admin', '
                 const cellIndex = await getFirstFreeCellIndex(finalDateKey, userId, req.body.cellIndex, req.mcpContext ? { maxCells: 32 } : {});
                 const withdrawalEvent = new Event({
                     type: 'transfer', amount: Math.abs(amount),
+                    taskId:req.body.taskId, workspaceId:req.user.currentWorkspaceId, comment:req.body.comment || '',
                     isTransfer: true,
                     isWithdrawal: true,
                     accountId: safeId(fromAccountId),
@@ -3072,6 +3087,7 @@ app.post('/api/transfers', isAuthenticated, checkWorkspacePermission(['admin', '
                 'fromCompanyId', 'toCompanyId',
                 'fromIndividualId', 'toIndividualId', 'categoryId', 'subcategoryId', 'projectId'
             ]);
+            if (taskBindingChanged) await operationTaskLinks.sync(req, withdrawalEvent);
 
             triggerContextPacketRebuildByDates({
                 userId,
@@ -3093,6 +3109,7 @@ app.post('/api/transfers', isAuthenticated, checkWorkspacePermission(['admin', '
             const cellIndex = await getFirstFreeCellIndex(finalDateKey, userId, req.body.cellIndex, req.mcpContext ? { maxCells: 32 } : {});
             const transferEvent = new Event({
                 type: 'transfer', amount: Math.abs(amount),
+                taskId:req.body.taskId, workspaceId:req.user.currentWorkspaceId, comment:req.body.comment || '',
                 fromAccountId: safeId(fromAccountId),
                 toAccountId: safeId(toAccountId),
                 fromCompanyId: safeId(fromCompanyId),
@@ -3116,6 +3133,7 @@ app.post('/api/transfers', isAuthenticated, checkWorkspacePermission(['admin', '
         });
 
         await transferEvent.populate(['fromAccountId', 'toAccountId', 'fromCompanyId', 'toCompanyId', 'fromIndividualId', 'toIndividualId', 'categoryId', 'subcategoryId', 'projectId']);
+        if (taskBindingChanged) await operationTaskLinks.sync(req, transferEvent);
 
         triggerContextPacketRebuildByDates({
             userId,
@@ -3509,6 +3527,7 @@ const teamChatRouter = require('./team-chat/router.cjs').createTeamChatRouter({
     history: changeHistory, frontendUrl: FRONTEND_URL,
     finance: {
         Event, getFirstFreeCellIndex,
+        onTaskLinked: (req, event) => emitToWorkspace(req, req.team.workspaceId, 'operation_updated', event),
         onCreated: async (req, events) => {
             for (const event of events) {
                 await event.populate(['accountId', 'companyId', 'individualId', 'contractorId', 'counterpartyIndividualId', 'projectId', 'categoryId', 'categoryIds', 'subcategoryId', 'fromAccountId', 'toAccountId', 'fromCompanyId', 'toCompanyId', 'fromIndividualId', 'toIndividualId']);
