@@ -462,7 +462,7 @@ function registerInvoiceTemplateRoutes(router,{db,Company,Contractor,Event,mutat
     const operationId=z.string().regex(/^[a-f\d]{24}$/i).parse(req.body.operationId);
     const operation=await Event.findOne({_id:operationId,...scopeQuery(req.businessScope,identity(req).workspaceId)}).lean();
     const contractor=operation && await Contractor.findOne({_id:operation.contractorId,...scopeQuery(req.businessScope,identity(req).workspaceId)}).lean();
-    if(!operation||operation.type!=='expense'||String(operation.companyId)!==row.input.companyId||cents(Math.abs(operation.amount))!==cents(row.input.amount)||contractor?.identificationNumber!==row.input.counterparty.taxId)fault('OPERATION_MISMATCH','Расход INDEX12 не соответствует счёту',409);
+    if(!operation||operation.type!=='expense'||String(operation.documentCompanyId || operation.companyId)!==row.input.companyId||cents(Math.abs(operation.amount))!==cents(row.input.amount)||contractor?.identificationNumber!==row.input.counterparty.taxId)fault('OPERATION_MISMATCH','Расход INDEX12 не соответствует счёту',409);
     if(row.workflow)await syncParty(req,client,row,String(contractor._id));
     await requestProgress(db(),req,'Синхронизирую реквизиты и создаю напоминание об АВР');
     const tasks=db().collection('businessTasks'),sourceKey=`onec-invoice:${row._id}`;

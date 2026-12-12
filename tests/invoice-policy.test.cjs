@@ -10,23 +10,23 @@ const account = (id, fields = {}) => ({ _id: id.repeat(24), name: id, companyId:
 const snapshot = (accounts, companies = [company, other], role = 'admin') => ({ metadata: { role }, entities: { accounts: new Map(accounts.map(a => [a._id, a])), companies: new Map(companies.map(c => [c._id, c])) } });
 const throwsCode = (fn, code) => assert.throws(fn, error => error.detail?.code === code);
 
-test('invoice defaults follow buyer company and editor order, independent of balances', () => {
+test('invoice defaults follow wallet editor order independently of buyer organization, independent of balances', () => {
   const rows = [account('1', { order: 5, isDefaultForExpenses: true, initialBalance: 1000000 }), account('2', { order: 1, isDefaultForExpenses: true, initialBalance: 1 }), account('3', { order: -1, companyId: other._id, isDefaultForExpenses: true }), account('4', { order: -2, isDefaultForExpenses: true, isExcluded: true }), account('5', { order: -3, isDefaultForExpenses: true, isCashRegister: true })];
   const s = snapshot(rows);
   const result = invoiceDefaults(s, { buyerIdentificationNumber: company.identificationNumber });
-  assert.equal(result.account.id, rows[1]._id);
+  assert.equal(result.account.id, rows[2]._id);
   assert.equal(result.basis, 'default_account_order');
   assert.equal(invoiceDefaults(s, { companyId: other._id }).account.id, rows[2]._id);
   assert.equal(invoiceDefaults(s, { companyId: company._id, accountId: rows[0]._id }).basis, 'explicit');
   throwsCode(() => invoiceDefaults(s, {}), 'BUYER_REQUIRED');
-  throwsCode(() => invoiceDefaults(s, { companyId: other._id, accountId: rows[0]._id }), 'BUYER_MISMATCH');
+  assert.equal(invoiceDefaults(s, { companyId:other._id, accountId:rows[0]._id }).account.id, rows[0]._id);
 });
 
-test('legacy BCCUU fallback is unique and cannot override configured accounts', () => {
+test('a single wallet is unambiguous and configured defaults take precedence', () => {
   const legacy = account('1', { name: 'BCC UU' });
-  assert.equal(invoiceDefaults(snapshot([legacy]), { companyId: company._id }).basis, 'bccuu_fallback');
+  assert.equal(invoiceDefaults(snapshot([legacy]), { companyId: company._id }).basis, 'only_wallet');
   throwsCode(() => invoiceDefaults(snapshot([legacy, { ...legacy, _id: '2'.repeat(24) }]), { companyId: company._id }), 'DEFAULT_ACCOUNT_NOT_CONFIGURED');
-  throwsCode(() => invoiceDefaults(snapshot([legacy, account('2', { companyId: other._id, isDefaultForExpenses: true })]), { companyId: company._id }), 'DEFAULT_ACCOUNT_NOT_CONFIGURED');
+  assert.equal(invoiceDefaults(snapshot([legacy, account('2', {companyId:other._id,isDefaultForExpenses:true})]), {companyId:company._id}).account.id,'2'.repeat(24));
   throwsCode(() => invoiceDefaults(snapshot([{ ...legacy, isExcluded: true }]), { companyId: company._id }), 'DEFAULT_ACCOUNT_NOT_CONFIGURED');
 });
 
@@ -36,7 +36,7 @@ test('unresolved or conflicting company identity fails before any account select
   throwsCode(() => invoiceDefaults(snapshot(rows), { companyId: company._id, buyerIdentificationNumber: other.identificationNumber }), 'BUYER_MISMATCH');
   throwsCode(() => invoiceDefaults(snapshot(rows), { companyId: 'c'.repeat(24) }), 'COMPANY_NOT_FOUND');
   throwsCode(() => invoiceDefaults(snapshot(rows, undefined, 'manager'), { companyId: company._id }), 'FORBIDDEN');
-  throwsCode(() => invoiceDefaults(snapshot([account('1', { companyId: null })]), { accountId: rows[0]._id }), 'ACCOUNT_COMPANY_REQUIRED');
+  throwsCode(() => invoiceDefaults(snapshot([account('1', { companyId: null })]), { accountId: rows[0]._id }), 'BUYER_REQUIRED');
 });
 
 test('invoice naming rejects lists and multiword categories without changing legacy imports', () => {

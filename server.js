@@ -262,12 +262,11 @@ const accountSchema = new mongoose.Schema({
     isCashRegister: { type: Boolean, default: false },
     taxRegime: { type: String, default: null }, // none | our | simplified (used for cash registers)
     taxPercent: { type: Number, default: null },
-    companyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Company', default: null },
-    individualId: { type: mongoose.Schema.Types.ObjectId, ref: 'Individual', default: null },
     contractorId: { type: mongoose.Schema.Types.ObjectId, ref: 'Contractor', default: null },
     userId: { type: mongoose.Schema.Types.Mixed, required: true, index: true },
     workspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workspace', index: true }
 });
+accountSchema.set('toJSON', { transform: (_doc, value) => require('./utils/walletSemantics.cjs').walletInput(value) });
 const Account = mongoose.model('Account', accountSchema);
 
 const companySchema = new mongoose.Schema({
@@ -375,14 +374,13 @@ const eventSchema = new mongoose.Schema({
     description: String,
     comment: {type:String,default:'',maxlength:10000},
     taskId: { type:String },
+    documentCompanyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Company' },
 
     categoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'Category' },
     subcategoryId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subcategory', default: null },
 
     accountId: { type: mongoose.Schema.Types.ObjectId, ref: 'Account' },
 
-    companyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Company' },
-    individualId: { type: mongoose.Schema.Types.ObjectId, ref: 'Individual' },
     contractorId: { type: mongoose.Schema.Types.ObjectId, ref: 'Contractor' },
     counterpartyIndividualId: { type: mongoose.Schema.Types.ObjectId, ref: 'Individual' },
     counterpartyCompanyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Company', default: null },
@@ -401,10 +399,6 @@ const eventSchema = new mongoose.Schema({
     transferReason: { type: String, default: null },
     fromAccountId: { type: mongoose.Schema.Types.ObjectId, ref: 'Account' },
     toAccountId: { type: mongoose.Schema.Types.ObjectId, ref: 'Account' },
-    fromCompanyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Company' },
-    toCompanyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Company' },
-    fromIndividualId: { type: mongoose.Schema.Types.ObjectId, ref: 'Individual' },
-    toIndividualId: { type: mongoose.Schema.Types.ObjectId, ref: 'Individual' },
     excludeFromTotals: { type: Boolean, default: false },
     offsetIncomeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', default: null }, // Взаимозачет: ссылка на доход
     categoryIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Category' }],
@@ -423,6 +417,11 @@ eventSchema.index({ userId: 1, date: 1 });
 eventSchema.index({ userId: 1, dateKey: 1 });
 eventSchema.index({ userId: 1, subcategoryId: 1, date: 1 });
 
+eventSchema.set('toJSON', { transform: (_doc, value) => {
+    const result = require('./utils/walletSemantics.cjs').walletInput(value);
+    if (!result.documentCompanyId && value.companyId && value.type !== 'transfer' && !value.isTransfer) result.documentCompanyId=value.companyId;
+    return result;
+} });
 eventSchema.plugin(changeHistory.plugin);
 const Event = mongoose.model('Event', eventSchema);
 const operationTaskLinks = require('./team-chat/operation-task-link.cjs').createOperationTaskLinks({
@@ -1988,7 +1987,7 @@ app.get('/api/accounts', isAuthenticated, async (req, res) => {
     try {
         const userId = await getCompositeUserId(req); // 🟢 UPDATED: Use composite ID (async)
         const query = { userId };
-        const data = await Account.find(query).sort({ order: 1 }).lean();
+        const data = await Account.find(query).select('-companyId -individualId').sort({ order: 1 }).lean();
         res.json(data);
     } catch (err) { res.status(500).json({ message: err.message }); }
 });
@@ -2327,8 +2326,7 @@ app.get('/api/snapshot', isAuthenticated, async (req, res) => {
                     type: 1, amount: 1, isTransfer: 1, purchaseGroupId: 1,
                     transferPurpose: 1, transferReason: 1, isWithdrawal: 1,
                     categoryId: 1, subcategoryId: 1, excludeFromTotals: 1, accountId: 1, fromAccountId: 1, toAccountId: 1,
-                    companyId: 1, fromCompanyId: 1, toCompanyId: 1,
-                    individualId: 1, fromIndividualId: 1, toIndividualId: 1, counterpartyIndividualId: 1,
+                    counterpartyIndividualId: 1,
                     contractorId: 1, projectId: 1, projectScope: 1,
                     absAmount: { $abs: "$amount" },
                     isSystemWithdrawalTransfer: {
@@ -2365,45 +2363,9 @@ app.get('/api/snapshot', isAuthenticated, async (req, res) => {
                         },
                         { $unwind: "$impacts" }, { $match: { "impacts.id": { $ne: null } } }, { $group: { _id: "$impacts.id", total: { $sum: "$impacts.val" } } }
                     ],
-                    companies: [
-                        {
-                            $project: {
-                                impacts: {
-                                    $cond: {
-                                        if: { $or: ["$isTransfer", { $eq: ["$type", "transfer"] }] },
-                                        then: {
-                                            $cond: {
-                                                if: "$isSystemWithdrawalTransfer",
-                                                then: [{ id: "$fromCompanyId", val: { $multiply: ["$absAmount", -1] } }],
-                                                else: [{ id: "$fromCompanyId", val: { $multiply: ["$absAmount", -1] } }, { id: "$toCompanyId", val: "$absAmount" }]
-                                            }
-                                        },
-                                        else: { $cond: { if: { $or: ["$isWriteOff", "$isWorkAct"] }, then: [], else: [{ id: "$companyId", val: { $cond: [{ $eq: ["$type", "income"] }, "$absAmount", { $multiply: ["$absAmount", -1] }] } }] } }
-                                    }
-                                }
-                            }
-                        },
-                        { $unwind: "$impacts" }, { $match: { "impacts.id": { $ne: null } } }, { $group: { _id: "$impacts.id", total: { $sum: "$impacts.val" } } }
-                    ],
                     individuals: [
-                        {
-                            $project: {
-                                impacts: {
-                                    $cond: {
-                                        if: { $or: ["$isTransfer", { $eq: ["$type", "transfer"] }] },
-                                        then: {
-                                            $cond: {
-                                                if: "$isSystemWithdrawalTransfer",
-                                                then: [{ id: "$fromIndividualId", val: { $multiply: ["$absAmount", -1] } }],
-                                                else: [{ id: "$fromIndividualId", val: { $multiply: ["$absAmount", -1] } }, { id: "$toIndividualId", val: "$absAmount" }]
-                                            }
-                                        },
-                                        else: { $cond: { if: "$isWriteOff", then: [], else: [{ id: "$individualId", val: { $cond: [{ $eq: ["$type", "income"] }, "$absAmount", { $multiply: ["$absAmount", -1] }] } }, { id: { $cond: ["$purchaseGroupId", null, "$counterpartyIndividualId"] }, val: { $cond: [{ $eq: ["$type", "income"] }, "$absAmount", { $multiply: ["$absAmount", -1] }] } }] } }
-                                    }
-                                }
-                            }
-                        },
-                        { $unwind: "$impacts" }, { $match: { "impacts.id": { $ne: null } } }, { $group: { _id: "$impacts.id", total: { $sum: "$impacts.val" } } }
+                        { $match:{ isTransfer:{ $ne:true }, type:{ $ne:'transfer' }, isWriteOff:false, isWorkAct:false, purchaseGroupId:null, counterpartyIndividualId:{ $ne:null } } },
+                        { $group:{ _id:'$counterpartyIndividualId', total:{ $sum:{ $cond:[{ $eq:['$type','income'] },'$absAmount',{ $multiply:['$absAmount',-1] }] } } } }
                     ],
                     contractors: [
                         { $match: { isTransfer: { $ne: true }, type: { $ne: 'transfer' }, isWriteOff: false, isWorkAct: false, contractorId: { $ne: null } } },
@@ -2426,7 +2388,6 @@ app.get('/api/snapshot', isAuthenticated, async (req, res) => {
         const accountBalances = {}; const companyBalances = {}; const individualBalances = {}; const contractorBalances = {}; const projectBalances = {}; const categoryTotals = {}; const subcategoryTotals = {};
 
         results.accounts.forEach(item => { const id = item._id.toString(); if (accountBalances[id] === undefined) accountBalances[id] = 0; accountBalances[id] += item.total; });
-        results.companies.forEach(item => companyBalances[item._id.toString()] = item.total);
         results.individuals.forEach(item => individualBalances[item._id.toString()] = item.total);
         results.contractors.forEach(item => contractorBalances[item._id.toString()] = item.total);
         results.projects.forEach(item => projectBalances[item._id.toString()] = item.total);
@@ -2533,7 +2494,7 @@ app.get('/api/events/all-for-export', isAuthenticated, async (req, res) => {
         const events = await Event.find({ userId: userId })
             .lean()
             .sort({ date: 1 })
-            .populate('accountId companyId contractorId counterpartyCompanyId counterpartyIndividualId projectId categoryId categoryIds subcategoryId individualId fromAccountId toAccountId fromCompanyId toCompanyId fromIndividualId toIndividualId');
+            .populate('accountId contractorId counterpartyCompanyId counterpartyIndividualId projectId categoryId categoryIds subcategoryId fromAccountId toAccountId ');
         res.json(mergeLegacyInterCompanyTransfers(events));
     } catch (err) { res.status(500).json({ message: err.message }); }
 });
@@ -2579,14 +2540,14 @@ app.get('/api/events', isAuthenticated, async (req, res) => {
         // 🟢 PERFORMANCE: .lean() используется для возврата простых объектов без накладных расходов Mongoose
         const events = await Event.find(query)
             .lean()
-            .populate('accountId companyId contractorId counterpartyCompanyId counterpartyIndividualId projectId categoryId categoryIds subcategoryId individualId fromAccountId toAccountId fromCompanyId toCompanyId fromIndividualId toIndividualId')
+            .populate('accountId contractorId counterpartyCompanyId counterpartyIndividualId projectId categoryId categoryIds subcategoryId fromAccountId toAccountId ')
             .sort({ date: 1 });
 
         res.json(events);
     } catch (err) { res.status(500).json({ message: err.message }); }
 });
 
-const purchaseService = createPurchaseService({ Event, Account, Company, Individual, Project, Category, Subcategory,
+const purchaseService = createPurchaseService({ Event, Account, Project, Category, Subcategory,
     ensureAccess: ensureManagerCanAccessOperationAccounts, validateSubcategory: validateEventSubcategory,
     dateKeyOf: _getDateKey, dayOfYearOf: _getDayOfYear, auditEntry: mcpAuditEntry });
 function publishPurchase(req, result) {
@@ -2599,7 +2560,7 @@ function publishPurchase(req, result) {
 }
 app.post('/api/events', isAuthenticated, checkWorkspacePermission(['admin', 'manager']), captureMcpHandler('create', async (req, res) => {
     try {
-        let data = normalizeProjectScope(normalizeEventCategoryFields(req.body));
+        let data = normalizeProjectScope(normalizeEventCategoryFields(require('./utils/walletSemantics.cjs').walletInput(req.body)));
         if (data.type === 'transfer') {
             const scopeId = await getCompositeUserId(req);
             data = await normalizeTransferData(data, { findAccount: id => Account.findOne({ _id: id, ...(req.mcpContext?.scope || { userId: scopeId }) }) });
@@ -2685,7 +2646,7 @@ app.post('/api/events', isAuthenticated, checkWorkspacePermission(['admin', 'man
             return newEvent;
         }));
 
-        await newEvent.populate(['accountId', 'companyId', 'contractorId', 'counterpartyCompanyId', 'counterpartyIndividualId', 'projectId', 'categoryId', 'categoryIds', 'subcategoryId', 'individualId', 'fromAccountId', 'toAccountId', 'fromCompanyId', 'toCompanyId', 'fromIndividualId', 'toIndividualId']);
+        await newEvent.populate(['accountId', 'contractorId', 'counterpartyCompanyId', 'counterpartyIndividualId', 'projectId', 'categoryId', 'categoryIds', 'subcategoryId', 'fromAccountId', 'toAccountId']);
         if (taskBindingChanged) await operationTaskLinks.sync(req, newEvent);
 
         triggerContextPacketRebuildByDates({
@@ -2714,7 +2675,7 @@ app.put('/api/events/:id', checkWorkspacePermission(['admin', 'manager']), canEd
     try {
         const { id } = req.params;
         const userId = await getCompositeUserId(req); // 🔥 FIX: Use composite ID for shared workspaces
-        const rawUpdatedData = { ...req.body };
+        const rawUpdatedData = require('./utils/walletSemantics.cjs').walletInput(req.body);
         let updatedData = normalizeEventCategoryFields(rawUpdatedData);
         const actorRole = getCurrentWorkspaceActorRole(req);
 
@@ -2871,7 +2832,7 @@ app.put('/api/events/:id', checkWorkspacePermission(['admin', 'manager']), canEd
             const shares = updatedEvent.isSplitParent ? updatedEvent.splitMeta : [];
             for (const share of shares) {
                 const previousChild = children.find(child => String(child.projectId) === String(share.projectId));
-                const childData = { ...updatedEvent.toObject(), projectScope: 'selected', projectId: share.projectId, amount: share.amount, parentOpId: updatedEvent._id, isSplitParent: false, isSplitChild: true, splitMeta: [], excludeFromTotals: false };
+                const childData = { ...require('./utils/walletSemantics.cjs').walletInput(updatedEvent.toObject()), projectScope: 'selected', projectId: share.projectId, amount: share.amount, parentOpId: updatedEvent._id, isSplitParent: false, isSplitChild: true, splitMeta: [], excludeFromTotals: false };
                 delete childData._id; delete childData.__v; delete childData.syncVersion;
                 const child = previousChild
                     ? await Event.findByIdAndUpdate(previousChild._id, { $set: childData, $inc: { syncVersion: 1 } }, { new: true })
@@ -2895,7 +2856,7 @@ app.put('/api/events/:id', checkWorkspacePermission(['admin', 'manager']), canEd
             const children = await Event.find({ userId: userIdQuery, parentOpId: existingEvent._id, isSplitChild: true }).populate('categoryId categoryIds subcategoryId');
             for (const child of children) emitToWorkspace(req, req.user.currentWorkspaceId, 'operation_updated', child);
         }
-        await updatedEvent.populate(['accountId', 'companyId', 'contractorId', 'counterpartyCompanyId', 'counterpartyIndividualId', 'projectId', 'categoryId', 'categoryIds', 'subcategoryId', 'individualId', 'fromAccountId', 'toAccountId', 'fromCompanyId', 'toCompanyId', 'fromIndividualId', 'toIndividualId']);
+        await updatedEvent.populate(['accountId', 'contractorId', 'counterpartyCompanyId', 'counterpartyIndividualId', 'projectId', 'categoryId', 'categoryIds', 'subcategoryId', 'fromAccountId', 'toAccountId']);
         if (taskBindingChanged) await operationTaskLinks.sync(req, updatedEvent);
 
         triggerContextPacketRebuildByDates({
@@ -3059,14 +3020,10 @@ app.post('/api/transfers', isAuthenticated, checkWorkspacePermission(['admin', '
                     isTransfer: true,
                     isWithdrawal: true,
                     accountId: safeId(fromAccountId),
-                    companyId: safeId(fromCompanyId),
-                    individualId: safeId(fromIndividualId),
+
                     fromAccountId: safeId(fromAccountId),
                     toAccountId: safeId(toAccountId),
-                    fromCompanyId: safeId(fromCompanyId),
-                    toCompanyId: safeId(toCompanyId),
-                    fromIndividualId: safeId(fromIndividualId),
-                    toIndividualId: safeId(toIndividualId),
+
                     transferPurpose,
                     transferReason: transferReason || null,
                     categoryId: classification.categoryId,
@@ -3081,12 +3038,7 @@ app.post('/api/transfers', isAuthenticated, checkWorkspacePermission(['admin', '
                 await withdrawalEvent.save();
                 return withdrawalEvent;
             });
-            await withdrawalEvent.populate([
-                'accountId', 'companyId', 'individualId',
-                'fromAccountId', 'toAccountId',
-                'fromCompanyId', 'toCompanyId',
-                'fromIndividualId', 'toIndividualId', 'categoryId', 'subcategoryId', 'projectId'
-            ]);
+            await withdrawalEvent.populate(['accountId','fromAccountId','toAccountId','categoryId','subcategoryId','projectId']);
             if (taskBindingChanged) await operationTaskLinks.sync(req, withdrawalEvent);
 
             triggerContextPacketRebuildByDates({
@@ -3112,10 +3064,7 @@ app.post('/api/transfers', isAuthenticated, checkWorkspacePermission(['admin', '
                 taskId:req.body.taskId, workspaceId:req.user.currentWorkspaceId, comment:req.body.comment || '',
                 fromAccountId: safeId(fromAccountId),
                 toAccountId: safeId(toAccountId),
-                fromCompanyId: safeId(fromCompanyId),
-                toCompanyId: safeId(toCompanyId),
-                fromIndividualId: safeId(fromIndividualId),
-                toIndividualId: safeId(toIndividualId),
+
                 categoryId: classification.categoryId,
                 subcategoryId: classification.subcategoryId,
                     ...projectData,
@@ -3132,7 +3081,7 @@ app.post('/api/transfers', isAuthenticated, checkWorkspacePermission(['admin', '
             return transferEvent;
         });
 
-        await transferEvent.populate(['fromAccountId', 'toAccountId', 'fromCompanyId', 'toCompanyId', 'fromIndividualId', 'toIndividualId', 'categoryId', 'subcategoryId', 'projectId']);
+        await transferEvent.populate(['fromAccountId', 'toAccountId', 'categoryId', 'subcategoryId', 'projectId']);
         if (taskBindingChanged) await operationTaskLinks.sync(req, transferEvent);
 
         triggerContextPacketRebuildByDates({
@@ -3178,8 +3127,6 @@ app.post('/api/import/operations', isAuthenticated, captureMcpHandler('import', 
             const projectScope = opData.projectScope === 'all' || opData.project === 'Все проекты' ? 'all' : 'selected';
             const projectId = projectScope === 'all' ? null : await findOrCreateEntity(Project, opData.project, caches.projects, userId);
             const accountId = await findOrCreateEntity(Account, opData.account, caches.accounts, userId);
-            const companyId = await findOrCreateEntity(Company, opData.company, caches.companies, userId);
-            const individualId = await findOrCreateEntity(Individual, opData.individual, caches.individuals, userId);
             const contractorId = await findOrCreateEntity(Contractor, opData.contractor, caches.contractors, userId);
 
             let nextCellIndex = cellIndexCache.has(dateKey) ? cellIndexCache.get(dateKey) : await getFirstFreeCellIndex(dateKey, userId);
@@ -3196,8 +3143,6 @@ app.post('/api/import/operations', isAuthenticated, captureMcpHandler('import', 
                 projectScope,
                 projectId,
                 accountId,
-                companyId,
-                individualId,
                 contractorId,
                 isTransfer: false,
                 userId,
@@ -3302,8 +3247,7 @@ const generateCRUD = (model, path, emitEventName = null) => {
                 createData.initialBalance = req.body.initialBalance || 0;
                 createData.syncVersion = 0;
                 createData.changeHistory = [];
-                createData.companyId = req.body.companyId || null;
-                createData.individualId = req.body.individualId || null;
+                createData = require('./utils/walletSemantics.cjs').walletInput(createData);
                 createData.isExcluded = req.body.isExcluded || false; // 🟢 Added isExcluded
                 createData.isCashRegister = req.body.isCashRegister || false; // 🟢 Added isCashRegister
                 createData.taxRegime = req.body.taxRegime || null;
@@ -3406,6 +3350,7 @@ const generateBatchUpdate = (model, path, emitEventName = null) => {
                     return model.findOneAndUpdate({ _id: item._id, userId }, { $set: updateData, $inc: { profileVersion: 1 } }, { new: true, runValidators: true });
                 }
                 if (model === Account) {
+                    for (const field of require('./utils/walletSemantics.cjs').legacyOwnershipFields) delete updateData[field];
                     Object.assign(updateData, require('./utils/invoicePolicy.cjs').accountFlag(updateData));
                     delete updateData.syncVersion; delete updateData.changeHistory; delete updateData.__v;
                     delete updateData.workspaceId;
@@ -3455,7 +3400,7 @@ const generateDeleteWithCascade = (model, path, foreignKeyField, emitEventName =
                     return Event.find({ userId, $or: [{ accountId: id }, { fromAccountId: id }, { toAccountId: id }] });
                 }
                 if (foreignKeyField === 'companyId') {
-                    return Event.find({ userId, $or: [{ companyId: id }, { fromCompanyId: id }, { toCompanyId: id }] });
+                    return Event.find({ userId, documentCompanyId:id });
                 }
                 if (foreignKeyField === 'individualId') {
                     return Event.find({ userId, $or: [{ individualId: id }, { counterpartyIndividualId: id }, { fromIndividualId: id }, { toIndividualId: id }] });
@@ -3481,7 +3426,7 @@ const generateDeleteWithCascade = (model, path, foreignKeyField, emitEventName =
 
                 let update = { [foreignKeyField]: null };
                 if (foreignKeyField === 'accountId') { await Event.updateMany({ userId, accountId: id }, { accountId: null }); await Event.updateMany({ userId, fromAccountId: id }, { fromAccountId: null }); await Event.updateMany({ userId, toAccountId: id }, { toAccountId: null }); }
-                else if (foreignKeyField === 'companyId') { await Event.updateMany({ userId, companyId: id }, { companyId: null }); await Event.updateMany({ userId, fromCompanyId: id }, { fromCompanyId: null }); await Event.updateMany({ userId, toCompanyId: id }, { toCompanyId: null }); }
+                else if (foreignKeyField === 'companyId') { await Event.updateMany({userId,documentCompanyId:id},{$set:{documentCompanyId:null}}); }
                 else if (foreignKeyField === 'individualId') {
                     await Event.updateMany({ userId, individualId: id }, { individualId: null });
                     await Event.updateMany({ userId, counterpartyIndividualId: id }, { counterpartyIndividualId: null });
@@ -3530,7 +3475,7 @@ const teamChatRouter = require('./team-chat/router.cjs').createTeamChatRouter({
         onTaskLinked: (req, event) => emitToWorkspace(req, req.team.workspaceId, 'operation_updated', event),
         onCreated: async (req, events) => {
             for (const event of events) {
-                await event.populate(['accountId', 'companyId', 'individualId', 'contractorId', 'counterpartyIndividualId', 'projectId', 'categoryId', 'categoryIds', 'subcategoryId', 'fromAccountId', 'toAccountId', 'fromCompanyId', 'toCompanyId', 'fromIndividualId', 'toIndividualId']);
+                await event.populate(['accountId', 'contractorId', 'counterpartyIndividualId', 'projectId', 'categoryId', 'categoryIds', 'subcategoryId', 'fromAccountId', 'toAccountId']);
                 emitToWorkspace(req, req.team.workspaceId, 'operation_added', event);
             }
             triggerContextPacketRebuildByDates({ userId: req.team.scope, workspaceId: req.team.workspaceId, dates: events.map(event => event.date), reason: 'chat_operation_created' });
@@ -3573,6 +3518,9 @@ mongoose.connect(DB_URL, {
         server.listen(PORT, () => {
             console.log(`✅ Сервер запущен на порту ${PORT}`);
             cloudChat.start();
+            require('./migrations/retire-wallet-ownership.cjs').retireWalletOwnership(mongoose.connection)
+                .then(counts => console.log('[Wallet migration] Archived and detached:', counts))
+                .catch(error => console.error('[Wallet migration] Archive pending; will resume on restart:', error.message));
         });
     })
     .catch(err => {

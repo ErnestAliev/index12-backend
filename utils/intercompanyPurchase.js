@@ -19,7 +19,7 @@ const SHARED = [
   "isClosed",
 ];
 const POPULATE =
-  "accountId companyId individualId contractorId counterpartyCompanyId counterpartyIndividualId categoryId categoryIds subcategoryId projectId fromAccountId toAccountId fromCompanyId toCompanyId fromIndividualId toIndividualId";
+  "accountId   contractorId counterpartyCompanyId counterpartyIndividualId categoryId categoryIds subcategoryId projectId fromAccountId toAccountId    ";
 
 function scopedUser(userId) {
   const id = String(userId);
@@ -31,15 +31,6 @@ function money(value) {
   const amount = Math.abs(Number(value));
   if (!Number.isFinite(amount)) fail("Введите корректную сумму.");
   return parseMoney(String(amount)).number;
-}
-function ownerKey(account) {
-  const company = idOf(account?.companyId),
-    individual = idOf(account?.individualId);
-  if (!!company === !!individual)
-    fail(
-      "У каждого счёта должен быть один владелец из текущей рабочей области.",
-    );
-  return (company ? "company:" : "individual:") + (company || individual);
 }
 function pairPosition(events, preferred = 0) {
   const used = new Set(
@@ -66,8 +57,6 @@ function pairPosition(events, preferred = 0) {
 function createPurchaseService({
   Event,
   Account,
-  Company,
-  Individual,
   Project,
   Category,
   Subcategory,
@@ -79,26 +68,12 @@ function createPurchaseService({
 }) {
   async function accounts(req, userId, fromId, toId) {
     if (!fromId || !toId || idOf(fromId) === idOf(toId))
-      fail("Выберите разные счета плательщика и получателя.");
+      fail("Выберите разные кошельки плательщика и получателя.");
     const scope = { userId: scopedUser(userId) };
     const from = await Account.findOne({ _id: fromId, ...scope }),
       to = await Account.findOne({ _id: toId, ...scope });
     if (!from || !to)
-      fail("Оба счёта должны находиться в текущей рабочей области.");
-    const fromOwner = ownerKey(from),
-      toOwner = ownerKey(to);
-    if (fromOwner === toOwner)
-      fail("Для счетов одного владельца используйте обычный перевод.");
-    for (const account of [from, to]) {
-      const model = account.companyId ? Company : Individual;
-      if (
-        !(await model.exists({
-          _id: account.companyId || account.individualId,
-          ...scope,
-        }))
-      )
-        fail("Владелец счёта не найден в текущей рабочей области.");
-    }
+      fail("Оба кошелька должны находиться в текущей рабочей области.");
     await ensureAccess(req, {
       accountId: from._id,
       fromAccountId: from._id,
@@ -277,17 +252,9 @@ function createPurchaseService({
         dayOfYear: dayOfYearOf(date),
         cellIndex: base + (side === "income" ? 1 : 0),
         accountId: account._id,
-        companyId: account.companyId || null,
-        individualId: account.individualId || null,
         contractorId: null,
-        counterpartyCompanyId: other.companyId || null,
-        counterpartyIndividualId: other.individualId || null,
         fromAccountId: from._id,
         toAccountId: to._id,
-        fromCompanyId: from.companyId || null,
-        toCompanyId: to.companyId || null,
-        fromIndividualId: from.individualId || null,
-        toIndividualId: to.individualId || null,
         purchaseGroupId: group,
         purchasePeerId: ids[side === "expense" ? "income" : "expense"],
         isTransfer: false,
@@ -412,4 +379,4 @@ async function includePurchasePeers(Event, rows, userId) {
   const peers = await Event.find({userId:scopedUser(userId),purchaseGroupId:{$in:groups}});
   return [...new Map([...rows,...peers].map(row=>[String(row._id),row])).values()];
 }
-module.exports = { createPurchaseService, pairPosition, ownerKey, scopedUser, includePurchasePeers };
+module.exports = { createPurchaseService, pairPosition, scopedUser, includePurchasePeers };

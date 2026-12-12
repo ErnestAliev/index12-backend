@@ -33,7 +33,7 @@ async function validateAccountIds(db, team, ids, session) {
     )
     .toArray();
   if (rows.length !== ids.length)
-    fail("Счёт недоступен в этой рабочей области", 403);
+    fail("Кошелёк недоступен в этой рабочей области", 403);
   return ids;
 }
 
@@ -87,16 +87,13 @@ function registerFinanceRoutes(
       await list(team, "accounts", {
         _id: 1,
         name: 1,
-        companyId: 1,
-        individualId: 1,
       })
     ).filter((row) => !allowed || allowed.has(sid(row)));
     if (!team.owner && !accounts.length)
       fail("Владелец не предоставил доступ к счетам", 403);
-    const data = { accounts };
+    const data = { accounts, companies:[] };
     // Names and reference IDs only; no balances, histories, tax or bank details.
     for (const collection of [
-      "companies",
       "individuals",
       "contractors",
       "projects",
@@ -110,12 +107,6 @@ function registerFinanceRoutes(
         ...(collection === "subcategories" ? { parentCategoryId: 1 } : {}),
       });
     }
-    const ownerIds = new Set(
-      accounts
-        .flatMap((a) => [sid(a.companyId), sid(a.individualId)])
-        .filter(Boolean),
-    );
-    data.companies = data.companies.filter((row) => ownerIds.has(sid(row)));
     return data;
   }
   router.get(
@@ -188,8 +179,6 @@ function registerFinanceRoutes(
       "amount",
       "date",
       "accountId",
-      "companyId",
-      "individualId",
       "contractorId",
       "counterpartyIndividualId",
       "categoryId",
@@ -203,10 +192,6 @@ function registerFinanceRoutes(
       "cellIndex",
       "fromAccountId",
       "toAccountId",
-      "fromCompanyId",
-      "fromIndividualId",
-      "toCompanyId",
-      "toIndividualId",
       "transferPurpose",
       "transferReason",
       "withdrawalRecipient",
@@ -235,17 +220,7 @@ function registerFinanceRoutes(
     const account = (id) => {
       const row = data.accounts.find((row) => sid(row) === id);
       if (!row)
-        fail("Счёт недоступен. Обновите форму или обратитесь к владельцу", 403);
-      const companyId = sid(row.companyId),
-        individualId = sid(row.individualId);
-      if (
-        !!companyId === !!individualId ||
-        (companyId &&
-          !data.companies.some((owner) => sid(owner) === companyId)) ||
-        (individualId &&
-          !data.individuals.some((owner) => sid(owner) === individualId))
-      )
-        fail("Владелец счёта не настроен. Исправьте его в редакторе счетов");
+        fail("Кошелёк недоступен. Обновите форму или обратитесь к владельцу", 403);
       return row;
     };
     const ref = (collection, value) => {
@@ -327,14 +302,8 @@ function registerFinanceRoutes(
         "isWithdrawal",
         "fromAccountId",
         "toAccountId",
-        "fromCompanyId",
-        "toCompanyId",
-        "fromIndividualId",
-        "toIndividualId",
-        "accountId",
-        "companyId",
-        "individualId",
-        "transferPurpose",
+                "accountId",
+            "transferPurpose",
         "transferReason",
         "withdrawalRecipient",
         "destination",
@@ -352,8 +321,6 @@ function registerFinanceRoutes(
       const selected = account(body.accountId);
       Object.assign(operation, {
         accountId: selected._id,
-        companyId: selected.companyId || null,
-        individualId: selected.individualId || null,
         contractorId: ref("contractors", body.contractorId),
         counterpartyIndividualId: ref(
           "individuals",

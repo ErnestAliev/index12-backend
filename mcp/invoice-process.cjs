@@ -42,7 +42,7 @@ function registerInvoiceProcess(register,{invoke,apiCall}) {
       const party=prepared.existingExpense?{company:prepared.existingExpense.party}:existingOperation?.contractorId?await call('index12_company_profile',{kind:'contractors',id:existingOperation.contractorId}):null;
       const card=party?.company;
       needsPartyEnrichment=!!card&&!taxId(card.identificationNumber)&&contractorName(card.name)===contractorName(args.counterparty.name);
-      if(!existingOperation||existingOperation.type!=='expense'||existingOperation.companyId!==args.companyId||existingOperation.accountId!==defaults.account.id||Number(existingOperation.amount).toFixed(2)!==Number(args.amount).toFixed(2)||taxId(card?.identificationNumber)!==args.counterparty.taxId&&!needsPartyEnrichment)
+      if(!existingOperation||existingOperation.type!=='expense'||(existingOperation.documentCompanyId||existingOperation.companyId)!==args.companyId||existingOperation.accountId!==defaults.account.id||Number(existingOperation.amount).toFixed(2)!==Number(args.amount).toFixed(2)||taxId(card?.identificationNumber)!==args.counterparty.taxId&&!needsPartyEnrichment)
         throw Object.assign(new Error(),{detail:{code:'OPERATION_MISMATCH',message:'Существующий расход не соответствует компании, счёту, сумме или БИН/ИИН поставщика. Новый расход не создан.'}});
     }
     if(args.direction==='customer'&&!prepared.printReady){
@@ -53,7 +53,7 @@ function registerInvoiceProcess(register,{invoke,apiCall}) {
         return {completed:false,state:'blocked',planToken,direction:'customer',...printing,invoiceCreated,invoiceRef:prepared.steps.invoice.id||null,message,error:{code:printing.code||'NATIVE_PRINT_NOT_CONFIGURED',message}};
       }
     }
-    const operation=args.direction==='supplier'?{type:'expense',amount:String(args.amount),date:prepared.expenseDate,accountId:defaults.account.id,companyId:args.companyId,
+    const operation=args.direction==='supplier'?{type:'expense',amount:String(args.amount),date:prepared.expenseDate,accountId:defaults.account.id,documentCompanyId:args.companyId,
       ...((projectId||prepared.sourceProjectId)?{projectId:projectId||prepared.sourceProjectId,projectScope:'selected'}:{}),description:`${args.lines.map(l=>l.description).join('; ')}. Счёт №${args.number} от ${args.date}`.slice(0,10000)}:undefined;
     const local=existingOperation&&!needsPartyEnrichment?null:await call('index12_prepare_import',{idempotencyKey:`invoice:${planToken}`,contractor:{name:args.counterparty.name,identificationNumber:args.counterparty.taxId},
       ...(operation&&!existingOperation?{category:{name:category,type:'expense'},subcategory:{name:subcategory},operation,namingPolicy:'single_word'}:{}),

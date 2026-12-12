@@ -385,18 +385,14 @@ function createHistoryRouter({
       accountId: "Account",
       fromAccountId: "Account",
       toAccountId: "Account",
-      companyId: "Company",
-      individualId: "Individual",
+
       contractorId: "Contractor",
       counterpartyIndividualId: "Individual",
             counterpartyCompanyId: "Company",
       categoryId: "Category",
       subcategoryId: "Subcategory",
       projectId: "Project",
-      fromCompanyId: "Company",
-      toCompanyId: "Company",
-      fromIndividualId: "Individual",
-      toIndividualId: "Individual",
+
     };
     const scope = scopeQuery(
       String(row.userId),
@@ -603,7 +599,7 @@ function createHistoryRouter({
           );
         data.cellIndex = cells.get(slotKey);
         }
-        const restored = await new Event(data).save();
+        const restored = await new Event({ ...require('../utils/walletSemantics.cjs').walletInput(data), ...(data.documentCompanyId || data.companyId ? { documentCompanyId:data.documentCompanyId || data.companyId } : {}) }).save();
         emitToWorkspace(
           req,
           req.user.currentWorkspaceId,

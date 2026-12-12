@@ -50,7 +50,7 @@ async function decorateFinanceMessages({ db, Event, team, messages }) {
     message.financeOperation = {
       operationId: sid(operation), type: view.type, amount: operation.amount,
       date: eventDay(operation),
-      accounts: view.type === "transfer" ? [value("Счёт списания"), value("Счёт зачисления")] : [value("Счёт")],
+      accounts: view.type === "transfer" ? [value("Кошелёк списания"), value("Кошелёк зачисления")] : [value("Кошелёк")],
       partyName: value(view.type === "income" ? "От кого" : "Кому"),
       projectNames: [value("Проект")].filter(Boolean), categoryName: value("Категория"),
       description: operation.description || "", comment: operation.comment || "", audit,

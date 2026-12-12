@@ -9,7 +9,7 @@ const ENTITY_COLLECTIONS = ['projects', 'categories', 'subcategories', 'contract
 const sid = value => value == null ? null : String(value._id || value);
 const ALL_PROJECTS = '__all_projects__';
 const MAX_ROWS = 250000;
-const FIELDS = Object.fromEntries(('_id date dateKey type amount description withdrawalRecipient categoryId subcategoryId accountId companyId individualId contractorId counterpartyIndividualId counterpartyCompanyId purchaseGroupId purchasePeerId projectId projectScope isTransfer isWithdrawal transferGroupId transferPurpose transferReason fromAccountId toAccountId fromCompanyId toCompanyId fromIndividualId toIndividualId excludeFromTotals offsetIncomeId linkedParentId isSplitParent isSplitChild parentOpId isDeleted isWriteOff isWorkAct isRetailWriteOff retailWriteOff').split(' ').map(k => [k, 1]));
+const FIELDS = Object.fromEntries(('_id date dateKey type amount description documentCompanyId withdrawalRecipient categoryId subcategoryId accountId companyId contractorId counterpartyIndividualId counterpartyCompanyId purchaseGroupId purchasePeerId projectId projectScope isTransfer isWithdrawal transferGroupId transferPurpose transferReason fromAccountId toAccountId excludeFromTotals offsetIncomeId linkedParentId isSplitParent isSplitChild parentOpId isDeleted isWriteOff isWorkAct isRetailWriteOff retailWriteOff').split(' ').map(k => [k, 1]));
 
 class PublicError extends Error {}
 function day(value) {
@@ -76,7 +76,7 @@ async function loadSnapshot(db, config) {
   const entities = {};
   for (const collection of ENTITY_COLLECTIONS) {
     const projection = { _id: 1, name: 1, parentCategoryId: 1, type: 1 };
-    if (collection === 'accounts') Object.assign(projection, { initialBalance: 1, isExcluded: 1, companyId: 1, individualId: 1, isDefaultForExpenses: 1, isCashRegister: 1, order: 1 });
+    if (collection === 'accounts') Object.assign(projection, { initialBalance: 1, isExcluded: 1, isDefaultForExpenses: 1, isCashRegister: 1, order: 1 });
     if (collection === 'companies') projection.identificationNumber = 1;
     const rows = await db.collection(collection).find(query, { projection, maxTimeMS: 30000 }).limit(MAX_ROWS + 1).toArray();
     if (rows.length > MAX_ROWS) throw new PublicError('Слишком большая выборка справочника; частичный результат не возвращается.');
@@ -221,8 +221,7 @@ function operation(snapshot,e,asOf) {
     category:ref('categoryId','categories','Без категории'),subcategory:ref('subcategoryId','subcategories','Без подкатегории'),
     counterpartyCompany:ref('counterpartyCompanyId','companies','Не указана'),purchaseGroupId:e.purchaseGroupId || null,purchasePeerId:sid(e.purchasePeerId),contractor:ref('contractorId','contractors','Не указан'),counterpartyIndividual:ref('counterpartyIndividualId','individuals','Не указан'),
     account:ref('accountId','accounts','Не указан'),fromAccount:ref('fromAccountId','accounts','Не указан'),toAccount:ref('toAccountId','accounts','Не указан'),
-    company:ref('companyId','companies','Не указана'),individual:ref('individualId','individuals','Не указан'),
-    fromCompany:ref('fromCompanyId','companies','Не указана'),toCompany:ref('toCompanyId','companies','Не указана'),fromIndividual:ref('fromIndividualId','individuals','Не указан'),toIndividual:ref('toIndividualId','individuals','Не указан'),
+    documentCompanyId:sid(e.documentCompanyId || e.companyId),
     ...(e.kind === 'transfer' ? { transferRoute:transferLabels(e,snapshot.entities).routeLabel } : {}),
     transferPurpose:e.transferPurpose || null,transferReason:e.transferReason || null,withdrawalRecipient:e.withdrawalRecipient || null,isWithdrawal:!!e.isWithdrawal,isSplitChild:!!e.isSplitChild,incompleteTransfer:!!e.incompleteTransfer,
   };

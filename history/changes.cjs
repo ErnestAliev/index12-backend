@@ -65,7 +65,7 @@ const GROUPS = [
   ["date", ["date", "dateKey", "dayOfYear", "cellIndex"]],
   ["amount", ["amount"]],
   ["category", ["categoryId", "categoryIds", "subcategoryId"]],
-  ["account", ["accountId", "companyId", "individualId"]],
+  ["account", ["accountId"]],
   [
     "route",
     [

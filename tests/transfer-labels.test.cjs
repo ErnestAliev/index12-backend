@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { transferLabels } = require('../utils/transferLabels');
 const { buildSnapshot, listOperations } = require('../mcp/finance.cjs');
-const expected = 'Касса Пушкина (TOO UU) → Kaspi Gold Шерхан (Шерхан)';
+const expected = 'Касса Пушкина → Kaspi Gold Шерхан';
 const op = { kind:'transfer', isFact:true, amount:100000, fromAccountName:'Касса Пушкина', fromCompanyName:'TOO UU', toAccountName:'Kaspi Gold Шерхан', toIndividualName:'Шерхан' };
 
 test('MCP exposes the same transfer route without changing its accounting', () => {

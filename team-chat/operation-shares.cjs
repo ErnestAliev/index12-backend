@@ -11,7 +11,7 @@ const uuid = (value) =>
   typeof value === "string" &&
   /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(value);
 const fields =
-  "_id type amount date dateKey dayOfYear cellIndex syncVersion accountId companyId individualId contractorId counterpartyCompanyId counterpartyIndividualId projectId projectScope categoryId categoryIds subcategoryId description comment taskId createdBy createdAt isClosed isWriteOff isWorkAct isRetailWriteOff isCreditIncome isPrepayment isRefund isTransfer isWithdrawal fromAccountId toAccountId fromCompanyId fromIndividualId toCompanyId toIndividualId transferPurpose transferReason withdrawalRecipient destination transferGroupId isSplitParent isSplitChild splitMeta parentOpId excludeFromTotals offsetIncomeId purchaseGroupId purchasePeerId".split(
+  "_id type amount date dateKey dayOfYear cellIndex syncVersion accountId contractorId counterpartyCompanyId counterpartyIndividualId projectId projectScope categoryId categoryIds subcategoryId description comment documentCompanyId taskId createdBy createdAt isClosed isWriteOff isWorkAct isRetailWriteOff isCreditIncome isPrepayment isRefund isTransfer isWithdrawal fromAccountId toAccountId transferPurpose transferReason withdrawalRecipient destination transferGroupId isSplitParent isSplitChild splitMeta parentOpId excludeFromTotals offsetIncomeId purchaseGroupId purchasePeerId".split(
     " ",
   );
 const title = (op) =>
@@ -20,18 +20,8 @@ const title = (op) =>
   ] || "Операция";
 const referenceFields = {
   accounts: ["accountId", "fromAccountId", "toAccountId"],
-  companies: [
-    "companyId",
-    "counterpartyCompanyId",
-    "fromCompanyId",
-    "toCompanyId",
-  ],
-  individuals: [
-    "individualId",
-    "counterpartyIndividualId",
-    "fromIndividualId",
-    "toIndividualId",
-  ],
+  companies: ['counterpartyCompanyId', 'documentCompanyId'],
+  individuals: ['counterpartyIndividualId'],
   contractors: ["contractorId"],
   projects: ["projectId"],
   categories: ["categoryId", "categoryIds"],
@@ -40,8 +30,6 @@ const referenceFields = {
 function snapshot(op, options) {
   const name = (list, id) =>
     options[list].find((row) => sid(row) === sid(id))?.name || "";
-  const owner = (company, individual) =>
-    name("companies", company) || name("individuals", individual);
   const rows = [];
   const add = (label, value) =>
     rows.push({ label, value: String(value || "") });
@@ -52,26 +40,18 @@ function snapshot(op, options) {
     ) + " ₸",
   );
   if (op.type === "transfer" || op.isTransfer) {
-    add("Счёт списания", name("accounts", op.fromAccountId || op.accountId));
+    add("Кошелёк списания", name("accounts", op.fromAccountId || op.accountId));
     add(
-      "Владелец счёта списания",
-      owner(
-        op.fromCompanyId || op.companyId,
-        op.fromIndividualId || op.individualId,
-      ),
-    );
-    add(
-      "Счёт зачисления",
+      "Кошелёк зачисления",
       name("accounts", op.toAccountId) ||
         op.withdrawalRecipient ||
         op.destination,
     );
-    add("Владелец счёта зачисления", owner(op.toCompanyId, op.toIndividualId));
   } else {
-    add("Счёт", name("accounts", op.accountId));
-    add("Владелец счёта", owner(op.companyId, op.individualId));
+    add("Кошелёк", name("accounts", op.accountId));
     add(
       op.type === "income" ? "От кого" : "Кому",
+      (op.purchaseGroupId ? name("accounts", op.type === "expense" ? op.toAccountId : op.fromAccountId) : "") ||
       name("contractors", op.contractorId) ||
         name("companies", op.counterpartyCompanyId) ||
         name("individuals", op.counterpartyIndividualId),

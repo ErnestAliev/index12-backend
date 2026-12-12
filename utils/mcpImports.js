@@ -137,13 +137,13 @@ function registerMcpImportRoutes(app, deps, context) {
             operation.amount = parseMoney(operation.amount).decimal;
         }
         const relatedNames = {};
-        if (operation) for (const [field, modelName] of [['accountId','Account'],['projectId','Project'],['categoryId','Category'],['subcategoryId','Subcategory'],['contractorId','Contractor'],['companyId','Company'],['individualId','Individual'],['counterpartyIndividualId','Individual']]) {
+        if (operation) for (const [field, modelName] of [['accountId','Account'],['projectId','Project'],['categoryId','Category'],['subcategoryId','Subcategory'],['contractorId','Contractor'],['documentCompanyId','Company'],['counterpartyIndividualId','Individual']]) {
             if (operation[field]) relatedNames[field] = (await deps[modelName].findOne({ _id: operation[field], ...scope(req) }).select('name').lean())?.name || null;
         }
         const summary = items.map(item => `${item.action === 'create' ? 'Создам' : item.action === 'enrich' ? 'Дополню пустые реквизиты:' : 'Использую существующую запись:'} ${labels[item.kind]} «${item.name}»${item.kind === 'category' ? (item.type === 'income' ? ' (доходы)' : ' (расходы)') : ''}${item.identificationNumber ? ` (${item.identificationNumber})` : ''}.`);
         if (operation) {
-            summary.push(`${operation.type === 'expense' ? 'Расход' : 'Доход'}: ${operation.amount} ₸, дата ${operation.date}, ${operation.projectScope === 'all' ? 'Все проекты' : relatedNames.projectId || 'без проекта'}, счёт «${relatedNames.accountId}».`);
-            const labels = { categoryId: 'Категория', subcategoryId: 'Подкатегория', contractorId: 'Контрагент', counterpartyIndividualId: 'Физлицо-контрагент', companyId: 'Компания', individualId: 'Физлицо' };
+            summary.push(`${operation.type === 'expense' ? 'Расход' : 'Доход'}: ${operation.amount} ₸, дата ${operation.date}, ${operation.projectScope === 'all' ? 'Все проекты' : relatedNames.projectId || 'без проекта'}, кошелёк «${relatedNames.accountId}».`);
+            const labels = { categoryId: 'Категория', subcategoryId: 'Подкатегория', contractorId: 'Контрагент', counterpartyIndividualId: 'Физлицо-контрагент', documentCompanyId: 'Организация документа' };
             for (const [field, label] of Object.entries(labels)) if (relatedNames[field]) summary.push(`${label}: «${relatedNames[field]}».`);
             if (operation.description) summary.push(`Описание: ${operation.description}`);
         }

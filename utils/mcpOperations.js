@@ -15,7 +15,7 @@ const fields = {
     projectScope: z.enum(['selected', 'all']).optional(), projectId: ID.nullable().optional(),
     categoryId: ID.nullable().optional(), subcategoryId: ID.nullable().optional(), accountId: ID,
     contractorId: ID.nullable().optional(), counterpartyIndividualId: ID.nullable().optional(),
-    individualId: ID.nullable().optional(), companyId: ID.nullable().optional(), description: z.string().max(10000).optional(),
+    documentCompanyId: ID.nullable().optional(), description: z.string().max(10000).optional(),
 };
 const operationSchema = z.object(fields).strict();
 const createSchema = operationSchema.extend({ idempotencyKey: z.string().min(8).max(160) }).strict();
@@ -25,8 +25,6 @@ const transferFields = {
     categoryId: fields.categoryId, subcategoryId: fields.subcategoryId, description: fields.description,
     withdrawalRecipient: z.string().trim().max(300).nullable().optional(),
     fromAccountId: ID, toAccountId: ID.nullable().optional(),
-    fromCompanyId: ID.nullable().optional(), toCompanyId: ID.nullable().optional(),
-    fromIndividualId: ID.nullable().optional(), toIndividualId: ID.nullable().optional(),
     transferPurpose: z.enum(['internal', 'inter_company', 'personal', 'withdrawal']).optional(),
     transferReason: z.enum(['business_growth', 'personal_use']).nullable().optional(),
 };
@@ -36,7 +34,7 @@ const updateTransferSchema = updateSchema.extend({ changes: transferSchema.parti
 const deleteSchema = updateSchema.omit({ changes: true });
 const copySchema = deleteSchema.extend({ date: fields.date, idempotencyKey: createSchema.shape.idempotencyKey }).strict();
 const updateAccountBalanceSchema = z.object({ id: ID, expectedVersion: updateSchema.shape.expectedVersion, initialBalance: z.string().max(40), reason: z.string().trim().min(1).max(2000) }).strict();
-const refModels = { projectId: 'Project', categoryId: 'Category', subcategoryId: 'Subcategory', accountId: 'Account', contractorId: 'Contractor', counterpartyIndividualId: 'Individual', individualId: 'Individual', companyId: 'Company', fromAccountId: 'Account', toAccountId: 'Account', fromCompanyId: 'Company', toCompanyId: 'Company', fromIndividualId: 'Individual', toIndividualId: 'Individual' };
+const refModels = { documentCompanyId: 'Company', projectId: 'Project', categoryId: 'Category', subcategoryId: 'Subcategory', accountId: 'Account', contractorId: 'Contractor', counterpartyIndividualId: 'Individual', fromAccountId: 'Account', toAccountId: 'Account' };
 class OperationError extends Error {
     constructor(code, field, message, statusCode = 400) { super(message); Object.assign(this, { code, field, statusCode }); }
 }
@@ -151,7 +149,7 @@ function registerMcpOperationRoutes(app, deps) {
     }
     async function prepare(req, input, existing, transfer = false) {
         const previous = existing?.toObject() || {};
-        const data = { ...input };
+        const data = require('./walletSemantics.cjs').walletInput(input);
         delete data.idempotencyKey;
         const effective = { ...previous, ...data };
         if (Object.hasOwn(data, 'amount')) {
@@ -169,15 +167,15 @@ function registerMcpOperationRoutes(app, deps) {
             if (data.projectId) fail('VALIDATION_ERROR', 'projectId', 'Для «Все проекты» projectId должен быть null или не указан.');
             data.projectId = null;
         } else if (data.projectId) data.projectScope = 'selected';
-        if (effective.companyId && effective.individualId) fail('VALIDATION_ERROR', 'individualId', 'Выберите одного владельца: компанию или физлицо.');
         if (effective.contractorId && effective.counterpartyIndividualId) fail('VALIDATION_ERROR', 'counterpartyIndividualId', 'Выберите контрагента или физлицо-контрагента.');
         // Validate all effective references, including unchanged legacy fields.
         for (const [field, model] of Object.entries(refModels)) {
+            if (field === 'documentCompanyId' && !Object.hasOwn(data,field)) continue;
             const value = Object.hasOwn(data, field) ? data[field] : previous[field];
             if (value && !await deps[model].exists({ _id: value, ...req.mcpContext.scope })) fail('ENTITY_NOT_FOUND', field, 'Связанная сущность не найдена в текущей рабочей области.');
         }
         const accountId = data.accountId || previous.accountId;
-        if (!transfer && !accountId) fail('VALIDATION_ERROR', 'accountId', 'Укажите счёт операции.');
+        if (!transfer && !accountId) fail('VALIDATION_ERROR', 'accountId', 'Укажите кошелёк операции.');
         await ensureManagerCanAccessOperationAccounts(req, data, existing);
         return data;
     }
@@ -189,33 +187,20 @@ function registerMcpOperationRoutes(app, deps) {
         const recipient = typeof effective.withdrawalRecipient === 'string' ? effective.withdrawalRecipient.trim() : '';
         if (purpose === 'withdrawal' && (!isSystemWithdrawal(previous) || Object.hasOwn(input, 'withdrawalRecipient')) && !recipient) fail('VALIDATION_ERROR', 'withdrawalRecipient', 'Укажите получателя средств.');
         const withdrawal = isSystemWithdrawal({ transferPurpose: purpose, transferReason: reason });
-        if (!effective.fromAccountId) fail('VALIDATION_ERROR', 'fromAccountId', 'Укажите счёт списания.');
-        if (!withdrawal && (!effective.toAccountId || String(effective.fromAccountId) === String(effective.toAccountId))) fail('VALIDATION_ERROR', 'toAccountId', 'Укажите другой счёт получателя.');
-        if (purpose === 'withdrawal' && (effective.toAccountId || effective.toCompanyId || effective.toIndividualId)) {
+        if (!effective.fromAccountId) fail('VALIDATION_ERROR', 'fromAccountId', 'Укажите кошелёк списания.');
+        if (!withdrawal && (!effective.toAccountId || String(effective.fromAccountId) === String(effective.toAccountId))) fail('VALIDATION_ERROR', 'toAccountId', 'Укажите другой кошелёк получателя.');
+        if (purpose === 'withdrawal' && (effective.toAccountId)) {
             // Switching an existing transfer clears its old destination. New supplied destinations are mistakes.
-            if (['toAccountId','toCompanyId','toIndividualId'].some(key => input[key])) fail('VALIDATION_ERROR', 'toAccountId', 'Для вывода счёт получателя не нужен.');
+            if (['toAccountId'].some(key => input[key])) fail('VALIDATION_ERROR', 'toAccountId', 'Для вывода кошелёк получателя не нужен.');
         }
         if (purpose === 'personal' ? !['business_growth', 'personal_use'].includes(reason) : reason !== null) fail('VALIDATION_ERROR', 'transferReason', 'Для личного перевода укажите business_growth или personal_use; для остальных — null.');
-        const owners = {};
-        for (const side of ['from', 'to']) {
-            if (side === 'to' && purpose === 'withdrawal') { owners.toCompanyId = null; owners.toIndividualId = null; continue; }
-            const companyKey = `${side}CompanyId`, individualKey = `${side}IndividualId`;
-            // When the account changes, infer only its recorded owner, never the old account's owner.
-            const accountChanged = Object.hasOwn(input, `${side}AccountId`) && String(input[`${side}AccountId`]) !== String(previous[`${side}AccountId`]);
-            const account = await deps.Account.findOne({ _id: effective[`${side}AccountId`], ...req.mcpContext.scope });
-            if (!account) fail('ENTITY_NOT_FOUND', `${side}AccountId`, 'Счёт не найден в текущей рабочей области.');
-            for (const key of [companyKey, individualKey]) owners[key] = Object.hasOwn(input, key) ? input[key] : accountChanged || !existing ? account[key === companyKey ? 'companyId' : 'individualId'] || null : effective[key] || null;
-            if (owners[companyKey] && owners[individualKey]) fail('VALIDATION_ERROR', individualKey, 'Выберите одного владельца счёта.');
-            if ((!existing || accountChanged || Object.hasOwn(input, companyKey) || Object.hasOwn(input, individualKey)) && (account.companyId || account.individualId) && (String(owners[companyKey] || '') !== String(account.companyId || '') || String(owners[individualKey] || '') !== String(account.individualId || ''))) fail('VALIDATION_ERROR', companyKey, 'Владелец перевода должен соответствовать владельцу выбранного счёта.');
-        }
-        return prepare(req, { ...input, ...owners, type: 'transfer', isTransfer: true, isWithdrawal: withdrawal,
+        return prepare(req, { ...input, type: 'transfer', isTransfer: true, isWithdrawal: withdrawal,
             transferPurpose: purpose, transferReason: reason,
             ...(purpose === 'withdrawal' ? { toAccountId: null } : {}),
             accountId: withdrawal ? effective.fromAccountId : null,
-            companyId: withdrawal ? owners.fromCompanyId : null, individualId: withdrawal ? owners.fromIndividualId : null,
             withdrawalRecipient: withdrawal ? recipient || null : null,
             destination: withdrawal ? recipient || 'Вне системы' : null,
-            ...(!existing && !input.description ? { description: withdrawal ? 'Вывод средств' : 'Перевод между счетами' } : {}),
+            ...(!existing && !input.description ? { description: withdrawal ? 'Вывод средств' : 'Перевод между кошельками' } : {}),
         }, existing, true);
     }
     async function invoke(handler, req) {
@@ -270,17 +255,22 @@ function registerMcpOperationRoutes(app, deps) {
         res.json({ ...serialize(operation, req, original), editable, deletable: !editError && ['admin','manager'].includes(req.workspaceRole) && req.mcpContext.grant.scopes.includes('delete') && (req.workspaceRole !== 'manager' || String(original.createdBy) === String(req.user.id)), editError });
     }));
     async function createOperation(req, rawInput, transfer = false) {
-        const input = (transfer ? createTransferSchema : createSchema).parse(rawInput);
+        // Resume stored pre-retirement import plans without restoring ownership.
+        const compatibleInput = require('./walletSemantics.cjs').walletInput(rawInput);
+        if (!transfer && rawInput.companyId && !compatibleInput.documentCompanyId) compatibleInput.documentCompanyId=rawInput.companyId;
+        const input = (transfer ? createTransferSchema : createSchema).parse(compatibleInput);
         const data = await (transfer ? prepareTransfer(req, input) : prepare(req, input));
         const { grant } = req.mcpContext;
         const key = hashToken(JSON.stringify([grant.actorId, grant.workspaceId, input.idempotencyKey]));
         const canonical = Object.fromEntries(Object.entries({ ...input, ...(transfer ? { type: 'transfer' } : {}), amount: parseMoney(input.amount).decimal }).sort(([a],[b])=>a.localeCompare(b)));
         const requestHash = hashToken(JSON.stringify(canonical));
+        const legacyCanonical = Object.fromEntries(Object.entries({ ...rawInput, ...(transfer ? {type:'transfer'} : {}), amount:parseMoney(input.amount).decimal }).sort(([a],[b])=>a.localeCompare(b)));
+        const legacyRequestHash = hashToken(JSON.stringify(legacyCanonical));
         const requests = collection('mcpOperationRequests');
         const operationId = new mongoose.Types.ObjectId();
         const claim = await requests.updateOne({ _id: key }, { $setOnInsert: { actorId: grant.actorId, workspaceId: grant.workspaceId, requestHash, operationId, createdAt: new Date() } }, { upsert: true });
         const saved = await requests.findOne({ _id: key });
-        if (saved.requestHash !== requestHash) fail('IDEMPOTENCY_CONFLICT', 'idempotencyKey', 'Этот ключ уже использован с другими полями.', 409);
+        if (saved.requestHash !== requestHash && saved.requestHash !== legacyRequestHash) fail('IDEMPOTENCY_CONFLICT', 'idempotencyKey', 'Этот ключ уже использован с другими полями.', 409);
         if (saved.result) return { ...saved.result, replayed: true };
         if (!claim.upsertedCount) {
             const existing = await Event.findOne({ _id: saved.operationId, ...req.mcpContext.scope });
