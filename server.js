@@ -2494,7 +2494,7 @@ app.get('/api/events/all-for-export', isAuthenticated, async (req, res) => {
         const events = await Event.find({ userId: userId })
             .lean()
             .sort({ date: 1 })
-            .populate('accountId contractorId counterpartyCompanyId counterpartyIndividualId projectId categoryId categoryIds subcategoryId fromAccountId toAccountId ');
+            .populate(['accountId', 'contractorId', 'counterpartyCompanyId', 'counterpartyIndividualId', 'projectId', 'categoryId', 'categoryIds', 'subcategoryId', 'fromAccountId', 'toAccountId']);
         res.json(mergeLegacyInterCompanyTransfers(events));
     } catch (err) { res.status(500).json({ message: err.message }); }
 });
@@ -2540,7 +2540,7 @@ app.get('/api/events', isAuthenticated, async (req, res) => {
         // 🟢 PERFORMANCE: .lean() используется для возврата простых объектов без накладных расходов Mongoose
         const events = await Event.find(query)
             .lean()
-            .populate('accountId contractorId counterpartyCompanyId counterpartyIndividualId projectId categoryId categoryIds subcategoryId fromAccountId toAccountId ')
+            .populate(['accountId', 'contractorId', 'counterpartyCompanyId', 'counterpartyIndividualId', 'projectId', 'categoryId', 'categoryIds', 'subcategoryId', 'fromAccountId', 'toAccountId'])
             .sort({ date: 1 });
 
         res.json(events);

@@ -19,7 +19,7 @@ const SHARED = [
   "isClosed",
 ];
 const POPULATE =
-  "accountId   contractorId counterpartyCompanyId counterpartyIndividualId categoryId categoryIds subcategoryId projectId fromAccountId toAccountId    ";
+  ["accountId", "contractorId", "counterpartyCompanyId", "counterpartyIndividualId", "categoryId", "categoryIds", "subcategoryId", "projectId", "fromAccountId", "toAccountId"];
 
 function scopedUser(userId) {
   const id = String(userId);
