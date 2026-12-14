@@ -3,6 +3,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { ReadClient } = require('./read-client.cjs');
 const { fault, GUID, ZERO } = require('./purchase-domain.cjs');
 const { fileBuffer } = require('../../codex/files.cjs');
+const { EXTRA_FIELDS, ESF_FIELDS, direction, directionFilter, loadContracts, documentExtras, esfDetails } = require('./document-details.cjs');
 
 const GROUPS = [
   { id: 'esf', label: 'ЭСФ' },
@@ -34,7 +35,7 @@ function group(name) {
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const escape = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const rootDocument = set => set.name.startsWith('Document_') && set.keys.length === 1 && set.keys[0] === 'Ref_Key';
-const FIELDS = ['Ref_Key', 'DataVersion', 'Number', 'Date', 'DeletionMark', 'Posted', 'Организация_Key', 'Контрагент_Key', 'СуммаДокумента', 'ВалютаДокумента_Key', 'Комментарий', 'Направление', 'Статус', 'РегистрационныйНомер', 'НомерВходящегоДокумента', 'ДатаВходящегоДокумента'];
+const FIELDS = ['Ref_Key', 'DataVersion', 'Number', 'Date', 'DeletionMark', 'Posted', 'Организация_Key', 'Контрагент_Key', 'СуммаДокумента', 'ВалютаДокумента_Key', 'Комментарий', 'Направление', 'Статус', 'РегистрационныйНомер', 'НомерВходящегоДокумента', 'ДатаВходящегоДокумента', ...EXTRA_FIELDS];
 const leaseMs = 5 * 60000;
 
 function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = async () => {}, clientFactory = () => new ReadClient(env) }) {
@@ -64,7 +65,7 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
   } : { running: false, status: 'empty', processed: 0, errors: [] };
   const publicDocument = row => {
     const { search, seenRun, workspaceId, connectionKey, ...result } = row;
-    return { ...result, id: result._id };
+    return { ...result, id: result._id, flow: direction(result.collection, result.direction) };
   };
   const errorText = e => e.public || /^(HTTP_|NETWORK_|INVALID_|NOT_PUBLISHED|RESPONSE_)/.test(e.code || '') ? e.message.slice(0, 1600) : 'Не удалось обновить документы 1С. Нажмите «Обновить» повторно';
   async function savedPdfs(scope, invoices, includeData = false) {
@@ -77,7 +78,7 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
 
   // Resolve only references published by this base, never guessed catalog URLs.
   async function resolveNames(client, sets, schema, rows, cache, warnings) {
-    for (const [key, navName] of [['Организация_Key', 'Организация'], ['Контрагент_Key', 'Контрагент'], ['ВалютаДокумента_Key', 'ВалютаДокумента']]) {
+    for (const [key, navName] of [['Организация_Key', 'Организация'], ['Контрагент_Key', 'Контрагент'], ['ВалютаДокумента_Key', 'ВалютаДокумента'], ['Валюта_Key', 'Валюта']]) {
       const target = schema.navigation?.find(nav => nav.name === navName)?.target;
       const catalog = sets.find(set => set.name === target && set.properties.some(p => p.name === 'Description'));
       if (!catalog || catalog.keys.length !== 1 || catalog.keys[0] !== 'Ref_Key') continue;
@@ -98,7 +99,7 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
   }
 
   async function refresh(scope, runId, client) {
-    const lock = { _id: syncId(scope), runId, status: 'running' }, errors = [], names = new Map();
+    const lock = { _id: syncId(scope), runId, status: 'running' }, errors = [], names = new Map(), contracts = new Map();
     let processed = 0, completedTypes = 0;
     const held = async () => !!(await syncs().updateOne(lock, { $set: { leaseUntil: new Date(Date.now() + leaseMs) } })).matchedCount;
     try {
@@ -117,6 +118,8 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
             const page = await client.query({ collection: schema.name, top: 100, skip, select: fields.join(','), orderBy: 'Ref_Key' });
             if (page.rows.some(row => !GUID.test(row.Ref_Key || ''))) fault('INVALID_RESPONSE', 'В списке 1С отсутствуют ссылки документов', 424);
             const name = await resolveNames(client, sets, schema, page.rows, names, errors);
+            try { await loadContracts(client, sets, schema, page.rows, contracts); }
+            catch (e) { if (!errors.some(error => error.collection === schema.name && error.field === 'contract')) errors.push({ collection: schema.name, field: 'contract', label: `${title(schema.name)} · договоры`, message: errorText(e) }); }
             if (!await held()) return;
             const operations = page.rows.filter(row => GUID.test(row.Ref_Key || '')).map(row => {
               const entry = {
@@ -125,14 +128,15 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
                 deleted: row.DeletionMark === true, posted: row.Posted === true,
                 organizationRef: row.Организация_Key || null, organization: name('Организация_Key', 'Организация', row),
                 partyRef: row.Контрагент_Key || null, party: name('Контрагент_Key', 'Контрагент', row),
-                currency: name('ВалютаДокумента_Key', 'ВалютаДокумента', row),
+                currency: name('ВалютаДокумента_Key', 'ВалютаДокумента', row) || name('Валюта_Key', 'Валюта', row) || String(row.ВалютаКод || ''),
                 amount: row.СуммаДокумента == null ? null : String(row.СуммаДокумента),
                 comment: String(row.Комментарий || '').slice(0, 10000), direction: String(row.Направление || ''),
                 documentStatus: String(row.Статус || ''), registrationNumber: String(row.РегистрационныйНомер || ''),
                 incomingNumber: String(row.НомерВходящегоДокумента || ''), incomingDate: String(row.ДатаВходящегоДокумента || ''),
+                ...documentExtras(schema, row, contracts),
                 missing: false, seenRun: runId, syncedAt: new Date(),
               };
-              entry.search = [entry.type, entry.number, entry.incomingNumber, entry.registrationNumber, entry.organization, entry.party, entry.comment].join(' ').toLocaleLowerCase('ru');
+              entry.search = [entry.type, entry.number, entry.incomingNumber, entry.registrationNumber, entry.organization, entry.party, entry.comment, entry.contractNumber, entry.contractName, entry.additionalInformation].join(' ').toLocaleLowerCase('ru');
               return { updateOne: { filter: { _id: digest([scope, schema.name, row.Ref_Key]) }, update: { $set: entry }, upsert: true } };
             });
             if (operations.length) await documents().bulkWrite(operations, { ordered: false });
@@ -166,7 +170,8 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
   }));
 
   router.get('/onec/documents', use(async (req, res, scope) => {
-    const filter = { ...scope, missing: { $ne: true }, deleted: false };
+    if (req.query.direction && !['incoming', 'outgoing'].includes(req.query.direction)) fault('INVALID_FILTER', 'Проверьте направление документа', 400);
+    const filter = { ...scope, missing: { $ne: true }, deleted: false, ...directionFilter(req.query.direction) };
     if (GROUPS.some(g => g.id === req.query.group)) filter.group = req.query.group;
     if (req.query.collection) filter.collection = String(req.query.collection).slice(0, 200);
     for (const key of ['organizationRef', 'partyRef']) if (req.query[key]) {
@@ -179,7 +184,7 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
       filter.date ||= {}; filter.date[key === 'from' ? '$gte' : '$lte'] = req.query[key] + (key === 'from' ? 'T00:00:00' : 'T23:59:59');
     }
     const offset = Math.max(0, Math.min(10000000, Number.parseInt(req.query.offset, 10) || 0)), limit = 80;
-    const base = { ...scope, missing: { $ne: true }, deleted: false };
+    const base = { ...scope, missing: { $ne: true }, deleted: false, ...directionFilter(req.query.direction) };
     const [rows, total, allTotal, counts, types, organizations, parties, state] = await Promise.all([
       documents().find(filter, { projection: { search: 0, seenRun: 0 } }).sort({ date: -1, _id: 1 }).skip(offset).limit(limit).toArray(),
       documents().countDocuments(filter), documents().countDocuments(base),
@@ -197,6 +202,29 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
       return { ...publicDocument(row), pdf: pdf ? { source: pdf.source } : null };
     }), total, allTotal, nextOffset: offset + rows.length < total ? offset + rows.length : null,
     groups: GROUPS.map(g => ({ ...g, count: counts.find(c => c._id === g.id)?.count || 0 })), types, organizations, parties, sync: publicSync(state) });
+  }));
+
+  router.get('/onec/documents/:id', use(async (req, res, scope, client) => {
+    const indexed = await documents().findOne({ _id: String(req.params.id), ...scope, missing: false, deleted: false });
+    if (!indexed) fault('DOCUMENT_NOT_FOUND', 'Документ недоступен', 404);
+    const sets = await client.metadata(), schema = await client.schema(indexed.collection);
+    const fields = [...new Set([...FIELDS, ...(indexed.collection === 'Document_ЭСФ' ? ESF_FIELDS : [])])].filter(field => schema.properties.some(p => p.name === field));
+    const { rows } = await client.query({ collection: indexed.collection, filter: `Ref_Key eq guid'${indexed.ref}'`, top: 1, select: fields.join(',') });
+    const row = rows[0];
+    if (!row || row.DeletionMark) fault('DOCUMENT_NOT_FOUND', 'Документ удалён или недоступен в 1С. Обновите список', 404);
+    const warnings = [], contracts = new Map();
+    const name = await resolveNames(client, sets, schema, [row], new Map(), warnings);
+    try { await loadContracts(client, sets, schema, [row], contracts); }
+    catch (e) { warnings.push({ label: 'Договор', message: errorText(e) }); }
+    const current = { ...publicDocument(indexed), ...documentExtras(schema, row, contracts), number: String(row.Number || ''), date: String(row.Date || ''),
+      dataVersion: row.DataVersion, organizationRef: row.Организация_Key || null, partyRef: row.Контрагент_Key || null,
+      organization: name('Организация_Key', 'Организация', row), party: name('Контрагент_Key', 'Контрагент', row),
+      currency: name('ВалютаДокумента_Key', 'ВалютаДокумента', row) || name('Валюта_Key', 'Валюта', row) || String(row.ВалютаКод || ''),
+      amount: row.СуммаДокумента == null ? null : String(row.СуммаДокумента), comment: String(row.Комментарий || ''), direction: String(row.Направление || ''),
+      posted: row.Posted === true, registrationNumber: String(row.РегистрационныйНомер || ''), documentStatus: String(row.Статус || ''),
+      incomingNumber: String(row.НомерВходящегоДокумента || ''), incomingDate: String(row.ДатаВходящегоДокумента || ''), syncedAt: new Date() };
+    const pdf = (await savedPdfs(scope, current.collection === 'Document_СчетНаОплатуПокупателю' ? [current] : [])).find(file => file.invoiceRef === current.ref && file.organizationRef === current.organizationRef && file.dataVersion === current.dataVersion);
+    res.json({ document: { ...current, pdf: pdf ? { source: pdf.source } : null }, esf: indexed.collection === 'Document_ЭСФ' ? esfDetails(row) : null, warnings });
   }));
 
   router.get('/onec/documents/:id/pdf', use(async (req, res, scope, client) => {
