@@ -4,6 +4,7 @@ const { ReadClient } = require('./read-client.cjs');
 const { fault, GUID, ZERO } = require('./purchase-domain.cjs');
 const { fileBuffer } = require('../../codex/files.cjs');
 const { EXTRA_FIELDS, ESF_FIELDS, direction, directionFilter, loadContracts, documentExtras, esfDetails } = require('./document-details.cjs');
+const { documentSearch } = require('./document-search.cjs');
 
 const GROUPS = [
   { id: 'esf', label: 'ЭСФ' },
@@ -33,7 +34,6 @@ function group(name) {
   return 'other';
 }
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const escape = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const rootDocument = set => set.name.startsWith('Document_') && set.keys.length === 1 && set.keys[0] === 'Ref_Key';
 const FIELDS = ['Ref_Key', 'DataVersion', 'Number', 'Date', 'DeletionMark', 'Posted', 'Организация_Key', 'Контрагент_Key', 'СуммаДокумента', 'ВалютаДокумента_Key', 'Комментарий', 'Направление', 'Статус', 'РегистрационныйНомер', 'НомерВходящегоДокумента', 'ДатаВходящегоДокумента', ...EXTRA_FIELDS];
 const leaseMs = 5 * 60000;
@@ -178,7 +178,8 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
       if (!GUID.test(req.query[key])) fault('INVALID_FILTER', 'Проверьте фильтры документов', 400);
       filter[key] = req.query[key];
     }
-    if (req.query.q) filter.search = { $regex: escape(String(req.query.q).slice(0, 300).toLocaleLowerCase('ru')) };
+    const search = documentSearch(req.query.q, req.query.searchBy || 'all');
+    if (Object.keys(search).length) filter.$and = [search];
     for (const key of ['from', 'to']) if (req.query[key]) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(req.query[key])) fault('INVALID_FILTER', 'Проверьте даты фильтра', 400);
       filter.date ||= {}; filter.date[key === 'from' ? '$gte' : '$lte'] = req.query[key] + (key === 'from' ? 'T00:00:00' : 'T23:59:59');
