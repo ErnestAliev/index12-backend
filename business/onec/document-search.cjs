@@ -4,7 +4,7 @@ const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const dash = '[-‐‑‒–—−﹘﹣－]';
 function contractPattern(query) {
   // Contract numbers often use a typographic dash or spaces around the separator.
-  return query.split(/[-‐‑‒–—−﹘﹣－]/u).map(part => escape(part.trim()).replace(/\s+/g, '\\s*')).join(`\\s*${dash}\\s*`);
+  return query.split(/[-‐‑‒–—−﹘﹣－]/u).map(part => escape(part.trim()).replace(/\s+/g, '\\s*')).join(`\\s*(?:${dash}\\s*)?`);
 }
 function datePattern(query) {
   if (/^\d{4}(?:-\d{0,2}(?:-\d{0,2})?)?$/.test(query)) return `^${escape(query)}`;

@@ -37,6 +37,8 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const rootDocument = set => set.name.startsWith('Document_') && set.keys.length === 1 && set.keys[0] === 'Ref_Key';
 const FIELDS = ['Ref_Key', 'DataVersion', 'Number', 'Date', 'DeletionMark', 'Posted', 'Организация_Key', 'Контрагент_Key', 'СуммаДокумента', 'ВалютаДокумента_Key', 'Комментарий', 'Направление', 'Статус', 'РегистрационныйНомер', 'НомерВходящегоДокумента', 'ДатаВходящегоДокумента', ...EXTRA_FIELDS];
 const leaseMs = 5 * 60000;
+const INDEX_VERSION = 2;
+const searchableText = row => [row.type, row.number, row.incomingNumber, row.registrationNumber, row.organization, row.party, row.comment, row.contractNumber, row.contractName, row.additionalInformation].join(' ').toLocaleLowerCase('ru');
 
 function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = async () => {}, clientFactory = () => new ReadClient(env) }) {
   const documents = () => db().collection('onecDocumentLibrary');
@@ -59,6 +61,7 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
     running: row.status === 'running' && new Date(row.leaseUntil).getTime() > Date.now(),
     interrupted: row.status === 'running' && new Date(row.leaseUntil).getTime() <= Date.now(),
     status: row.status, startedAt: row.startedAt, finishedAt: row.finishedAt,
+    needsRefresh: row.indexVersion !== INDEX_VERSION && row.attemptedIndexVersion !== INDEX_VERSION,
     lastSuccessAt: row.lastSuccessAt, currentType: row.currentType,
     processed: row.processed || 0, completedTypes: row.completedTypes || 0, totalTypes: row.totalTypes || 0,
     errors: row.errors || [],
@@ -103,7 +106,9 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
     let processed = 0, completedTypes = 0;
     const held = async () => !!(await syncs().updateOne(lock, { $set: { leaseUntil: new Date(Date.now() + leaseMs) } })).matchedCount;
     try {
-      const sets = await client.metadata({ refresh: true }), types = sets.filter(rootDocument);
+      const sets = await client.metadata({ refresh: true });
+      const priority = set => set.name === 'Document_ЭСФ' ? 0 : group(set.name) === 'acts' ? 1 : 2;
+      const types = sets.filter(rootDocument).sort((a, b) => priority(a) - priority(b));
       if (!types.length) fault('NOT_PUBLISHED', 'В подключении 1С не опубликованы документы', 424);
       if (!await held()) return;
       await syncs().updateOne(lock, { $set: { totalTypes: types.length } });
@@ -134,9 +139,9 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
                 documentStatus: String(row.Статус || ''), registrationNumber: String(row.РегистрационныйНомер || ''),
                 incomingNumber: String(row.НомерВходящегоДокумента || ''), incomingDate: String(row.ДатаВходящегоДокумента || ''),
                 ...documentExtras(schema, row, contracts),
-                missing: false, seenRun: runId, syncedAt: new Date(),
+                missing: false, seenRun: runId, syncedAt: new Date(), indexVersion: INDEX_VERSION,
               };
-              entry.search = [entry.type, entry.number, entry.incomingNumber, entry.registrationNumber, entry.organization, entry.party, entry.comment, entry.contractNumber, entry.contractName, entry.additionalInformation].join(' ').toLocaleLowerCase('ru');
+              entry.search = searchableText(entry);
               return { updateOne: { filter: { _id: digest([scope, schema.name, row.Ref_Key]) }, update: { $set: entry }, upsert: true } };
             });
             if (operations.length) await documents().bulkWrite(operations, { ordered: false });
@@ -150,7 +155,7 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
         completedTypes++;
         await syncs().updateOne(lock, { $set: { completedTypes, errors: errors.slice(0, 150) } });
       }
-      await syncs().updateOne(lock, { $set: { status: errors.length ? 'partial' : 'complete', finishedAt: new Date(), leaseUntil: null, currentType: '', errors: errors.slice(0, 150), ...(!errors.length ? { lastSuccessAt: new Date() } : {}) } });
+      await syncs().updateOne(lock, { $set: { status: errors.length ? 'partial' : 'complete', finishedAt: new Date(), leaseUntil: null, currentType: '', errors: errors.slice(0, 150), ...(!errors.length ? { lastSuccessAt: new Date(), indexVersion: INDEX_VERSION } : {}) } });
     } catch (e) {
       await syncs().updateOne(lock, { $set: { status: 'error', finishedAt: new Date(), leaseUntil: null, errors: [{ message: errorText(e) }] } });
     }
@@ -160,7 +165,7 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
     const id = syncId(scope), now = new Date(), runId = randomUUID();
     try { await syncs().updateOne({ _id: id }, { $setOnInsert: { ...scope, status: 'empty', leaseUntil: null } }, { upsert: true }); }
     catch (e) { if (e.code !== 11000) throw e; }
-    const claim = await syncs().updateOne({ _id: id, $or: [{ status: { $ne: 'running' } }, { leaseUntil: { $lte: now } }] }, { $set: { status: 'running', runId, startedAt: now, finishedAt: null, leaseUntil: new Date(Date.now() + leaseMs), processed: 0, completedTypes: 0, totalTypes: 0, currentType: '', errors: [] } });
+    const claim = await syncs().updateOne({ _id: id, $or: [{ status: { $ne: 'running' } }, { leaseUntil: { $lte: now } }] }, { $set: { status: 'running', runId, startedAt: now, finishedAt: null, leaseUntil: new Date(Date.now() + leaseMs), processed: 0, completedTypes: 0, totalTypes: 0, currentType: '', errors: [], attemptedIndexVersion: INDEX_VERSION } });
     const state = publicSync(await syncs().findOne({ _id: id }));
     res.status(202).json({ accepted: !!claim.modifiedCount, sync: state });
     if (claim.modifiedCount) setImmediate(() => refresh(scope, runId, client).catch(() => {
@@ -213,6 +218,7 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
     const { rows } = await client.query({ collection: indexed.collection, filter: `Ref_Key eq guid'${indexed.ref}'`, top: 1, select: fields.join(',') });
     const row = rows[0];
     if (!row || row.DeletionMark) fault('DOCUMENT_NOT_FOUND', 'Документ удалён или недоступен в 1С. Обновите список', 404);
+    if (row.Ref_Key !== indexed.ref) fault('INVALID_RESPONSE', '1С вернула другой документ', 424);
     const warnings = [], contracts = new Map();
     const name = await resolveNames(client, sets, schema, [row], new Map(), warnings);
     try { await loadContracts(client, sets, schema, [row], contracts); }
@@ -224,6 +230,13 @@ function registerDocumentLibraryRoutes(router, { db, env = process.env, guard = 
       amount: row.СуммаДокумента == null ? null : String(row.СуммаДокумента), comment: String(row.Комментарий || ''), direction: String(row.Направление || ''),
       posted: row.Posted === true, registrationNumber: String(row.РегистрационныйНомер || ''), documentStatus: String(row.Статус || ''),
       incomingNumber: String(row.НомерВходящегоДокумента || ''), incomingDate: String(row.ДатаВходящегоДокумента || ''), syncedAt: new Date() };
+    // Fresh card data must also become searchable. Do not overwrite a concurrent refresh.
+    const { _id, id, ...cacheEntry } = current;
+    try {
+      await documents().updateOne({ _id: indexed._id, ...scope, dataVersion: indexed.dataVersion }, { $set: { ...cacheEntry, indexVersion: INDEX_VERSION, search: searchableText(current) } });
+    } catch {
+      warnings.push({ label: 'Поиск', message: 'Не удалось сохранить сведения для поиска. Нажмите «Обновить»' });
+    }
     const pdf = (await savedPdfs(scope, current.collection === 'Document_СчетНаОплатуПокупателю' ? [current] : [])).find(file => file.invoiceRef === current.ref && file.organizationRef === current.organizationRef && file.dataVersion === current.dataVersion);
     res.json({ document: { ...current, pdf: pdf ? { source: pdf.source } : null }, esf: indexed.collection === 'Document_ЭСФ' ? esfDetails(row) : null, warnings });
   }));
