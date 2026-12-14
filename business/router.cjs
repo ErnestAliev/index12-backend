@@ -198,6 +198,7 @@ function createBusinessRouter({ db, Company, Contractor, Individual, Event, task
     setImmediate(() => sync(scope, req).catch(() => {}));
   }));
   require('./onec/purchases.cjs').registerPurchaseRoutes(router, { db, Company, Contractor, Event, env, guard:purchaseGuard, clientFactory:purchaseClientFactory, download:purchaseDownload, onTasksChanged });
+  require('./onec/document-library.cjs').registerDocumentLibraryRoutes(router, { db, env, guard: purchaseGuard, clientFactory: purchaseClientFactory });
   const mutations = require('./onec/mutations.cjs').registerOnecMutationRoutes(router, { db, Company, env, guard:purchaseGuard, clientFactory:purchaseClientFactory });
   require('./onec/invoice-templates.cjs').registerInvoiceTemplateRoutes(router, { db, Company, Contractor, Event, mutations, env, guard:purchaseGuard, clientFactory:purchaseClientFactory, onTasksChanged, printClientFactory, onContractorChanged:(req,entity)=>emitEntityEvent(req,entity.userId,'contractor_updated',entity) });
   require('./onec/profile-push.cjs').registerProfilePushRoutes(router, { db, Company, mutations, env, guard: purchaseGuard, clientFactory: purchaseClientFactory, emitEntityEvent });
