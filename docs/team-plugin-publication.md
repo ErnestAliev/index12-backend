@@ -21,12 +21,28 @@ behavior and use the support contact already published in INDEX12's About view.
 
 ## Current submission
 
+### Published release · 15.12.2026
+
+The publisher confirmed approval and publication and supplied the public install URL:
+https://chatgpt.com/plugins/plugin_asdk_app_6af1518cea7c8191984a4567619dd69e
+
+This URL is the default in `team-chat/plugin-config.cjs`; a valid
+`TEAM_CHAT_PLUGIN_URL` can override it. No environment change is required to
+enable the supplied release URL. `GET /team-mcp/setup` redirects to this
+public listing. The employee ChatGPT tab opens the same listing directly.
+OAuth login/consent remains required and connection state is verified from
+the server, not inferred from opening the listing.
+
+The original review record below is retained as history.
+
+### Original submission record · November 2026
+
 Developer identity: Approved. Package 1.0.0 uploaded as a draft.
 Plugin: `plugin_asdk_app_6af1518cea7c8191984a4567619dd69e`
 Draft: `appsub_6af1518ceaa4819193ade69f77ac5657`
 Portal: https://platform.openai.com/plugins/manage/plugin_asdk_app_6af1518cea7c8191984a4567619dd69e
 
-Status: **In review / Pending review / Not published**.
+Status at submission: **In review / Pending review / Not published**.
 The user explicitly accepted all six final legal attestations and authorized
 Submit. The portal accepted the submission and displayed Review status In review.
 Submitted release: `pluginrel_bb25393b84b08191b0704ab2bae17e1c`.
@@ -89,9 +105,23 @@ public and is not a credential.
    account. Record the real walkthrough and provide an accessible video URL.
 6. Complete review details, policy attestations, then submit. Publication is
    possible only after OpenAI approval; uploading alone does not publish.
-7. After actual publication, set `TEAM_CHAT_PLUGIN_URL` to the real public
-   `https://chatgpt.com/plugins/plugin_...` URL. The employee UI displays the
-   installation button only when this exact URL has been configured.
+7. After actual publication, configure the real public installation URL.
+   The verified URL supplied by the publisher is now the default; use
+   `TEAM_CHAT_PLUGIN_URL` only to override it for a subsequent public release.
+
+## Connection UI audit · 15.12.2026
+
+- Retained: employee OAuth, login, per-user connections, revocation, live owner
+  permissions and access to allowed chat/tasks/files and financial reads.
+- Hidden by role: the employee connection tab is not shown to the owner.
+  The owner's `/mcp` connector and `/mcp/setup` remain independent and provide
+  the separate financial/1C workflow. INDEX12 Team does not replace them.
+- Removed previously: the employee setup-code/ticket connection flow.
+  Do not restore one-time codes or credential sharing to bypass OAuth.
+- Superseded UI: the five-step custom MCP wizard stopped reading the already
+  available `pluginUrl`; it is now a fallback only if no published URL is available.
+- Restored: employee “ChatGPT” tab → “Подключить ChatGPT” → published listing
+  → OAuth consent. Returning to INDEX12 refreshes actual connection state.
 
 Do not set a private/development owner plugin URL as TEAM_CHAT_PLUGIN_URL.
 Do not fabricate a video URL, reviewer test result, approval or review duration.

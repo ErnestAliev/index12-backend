@@ -1,6 +1,10 @@
 'use strict';
 const path = require('node:path');
+const { teamPluginUrl } = require('./plugin-config.cjs');
 function registerPluginSite(app) {
+  app.get('/team-mcp/setup', (_req, res) => {
+    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }).redirect(303, teamPluginUrl());
+  });
   app.get('/plugins/index12-team/review-demo-20261109.mp4', (_req, res) => {
     res.type('video/mp4').set({ 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'inline; filename="index12-team-review.mp4"' }).sendFile(path.resolve(__dirname, '../public/team-plugin/review-demo-20261109.mp4'));
   });

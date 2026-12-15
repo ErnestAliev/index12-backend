@@ -2,6 +2,7 @@
 const { randomBytes, createHash } = require('node:crypto');
 const { fail } = require('./domain.cjs');
 const { effectiveAccess, connectorAccess } = require('./permissions.cjs');
+const { publishedPluginUrl, teamPluginUrl } = require('./plugin-config.cjs');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const secret = () => randomBytes(32).toString('base64url');
 const financialRole = role => ['manager', 'director'].includes(role);
@@ -35,7 +36,7 @@ function registerConnectorRoutes(router, { db, wrap, invites, sessions }) {
       invites.memberLoginUrl(req.team), sessions.devices(req.team),
     ]);
     res.set('Cache-Control','private, no-store');
-    res.json({ serverUrl, pluginUrl: publishedPluginUrl(process.env.TEAM_CHAT_PLUGIN_URL), fullData: (req.team.access || effectiveAccess(req.team)).system, connections, chatUrl, devices });
+    res.json({ serverUrl, pluginUrl: teamPluginUrl(), fullData: (req.team.access || effectiveAccess(req.team)).system, connections, chatUrl, devices });
   }));
   router.delete('/mcp/connections/:id', wrap(async (req, res) => {
     const row = await c('Connections').findOne({ _id: req.params.id, actorId: req.team.actorId, workspaceId: req.team.workspaceId });
@@ -43,12 +44,6 @@ function registerConnectorRoutes(router, { db, wrap, invites, sessions }) {
     await revokeConnection(db, row._id);
     res.json({ ok: true });
   }));
-}
-function publishedPluginUrl(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && url.hostname === 'chatgpt.com' && !url.port && !url.username && !url.password && /^\/plugins\/plugin_[A-Za-z0-9_-]+$/.test(url.pathname) && !url.search && !url.hash ? url.href : null;
-  } catch { return null; }
 }
 // Bearer clients cannot reach account administration, passwords, subscriptions or cookies.
 function allowedMcpRoute(method, path) {
