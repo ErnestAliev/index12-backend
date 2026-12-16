@@ -1130,6 +1130,7 @@ function createTeamChatRouter({
     { coll, wrap, notify, Workspace, db, attention, Event:finance?.Event, onOperationUpdated:finance?.onTaskLinked, currentSession: () => history?.current()?.session, decorateFinance: (req, messages) => require("./finance-messages.cjs").decorateFinanceMessages({ db, Event: finance?.Event, team: req.team, messages }) },
   );
   require('./operations.cjs').registerOperations(router, { db, coll, wrap, finance, User });
+  require('./wallets.cjs').registerWalletRoutes(router, { db, coll, wrap, finance });
   require("./operation-shares.cjs").registerOperationShareRoutes(router, { db, coll, wrap, finance, notify });
   require("./finance.cjs").registerFinanceRoutes(router, { db, coll, wrap, history, User, finance, notify });
   require("./search.cjs").registerSearchRoutes(router, { coll, wrap, tasks, decorate: messageActions.decorate });

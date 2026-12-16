@@ -21,7 +21,7 @@ async function validateAccountIds(db, team, ids, session) {
     ids.some((id) => !validId(id)) ||
     new Set(ids).size !== ids.length
   )
-    fail("Выберите счета из списка");
+    fail("Выберите кошельки из списка");
   const rows = await db
     .collection("accounts")
     .find(
@@ -90,7 +90,7 @@ function registerFinanceRoutes(
       })
     ).filter((row) => !allowed || allowed.has(sid(row)));
     if (!team.owner && !accounts.length)
-      fail("Владелец не предоставил доступ к счетам", 403);
+      fail("Владелец не предоставил доступ к кошелькам", 403);
     const data = { accounts, companies:[] };
     // Names and reference IDs only; no balances, histories, tax or bank details.
     for (const collection of [
